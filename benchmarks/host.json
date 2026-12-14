@@ -1,0 +1,27 @@
+{
+  "RoveVersion": "rove 0.1.0",
+  "CliVersionWallMs": [
+    807.032,
+    75.378,
+    75.714
+  ],
+  "OS": "Microsoft Windows NT 10.0.26300.0",
+  "PowerShell": "7.7.0",
+  "Runtime": "11.0.0",
+  "Cpu": "11th Gen Intel(R) Core(TM) i7-11800H @ 2.30GHz",
+  "LogicalProcessors": 16,
+  "RuntimeMemoryLimitBytes": 16888156160,
+  "RoveSha256": "4CA0B3320DBC53CF4770E431139F29F822CE02288F2D9A71F5CDDEA24FA07C34",
+  "RoveBytes": 2866176,
+  "SevenZip": "26.01",
+  "Tar": "bsdtar 3.8.9 - libarchive 3.8.9 zlib/1.2.13.1-motley liblzma/5.8.3 bz2lib/1.0.8 libzstd/1.5.7 cng/2.0 libb2/bundled",
+  "WinRAR": null,
+  "Cache": "No flush. Files read for hashing before timing. One unreported warmup per tool.",
+  "Runs": 3,
+  "Tools": [
+    "smart",
+    "balanced",
+    "7zip",
+    "bsdtar"
+  ]
+}

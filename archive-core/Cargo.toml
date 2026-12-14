@@ -1,0 +1,18 @@
+[package]
+name = "archive-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+anyhow.workspace = true
+archive-security.workspace = true
+tempfile.workspace = true
+zip = {version="9",default-features=false,features=["deflate-flate2","aes-crypto"]}
+walkdir = "2"
+flate2 = "1"
+archive-formats={path="../archive-formats"}
+archive-codecs={path="../archive-codecs"}
+adaptive-engine={path="../adaptive-engine"}
+resource-manager={path="../resource-manager"}
+rar-rs = "0.22.0"

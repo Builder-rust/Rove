@@ -1,0 +1,31 @@
+1 ICON "../assets/Rove.ico"
+1 24 "rove.manifest"
+
+1 VERSIONINFO
+FILEVERSION 0,1,0,1
+PRODUCTVERSION 0,1,0,1
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "Rove Contributors"
+      VALUE "FileDescription", "Rove Setup (Windows x64)"
+      VALUE "FileVersion", "0.1.0-beta.1"
+      VALUE "InternalName", "RoveSetup-x64"
+      VALUE "LegalCopyright", "Copyright (c) 2026 Rove Contributors"
+      VALUE "OriginalFilename", "RoveSetup-x64.exe"
+      VALUE "ProductName", "Rove"
+      VALUE "ProductVersion", "0.1.0-beta.1"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

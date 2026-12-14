@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Archive GraphQL Playground</title>
+  <link href="https://unpkg.com/graphql-playground-react/build/static/css/index.css" rel="stylesheet" />
+</head>
+<body>
+  <div id="root" />
+  <script src="https://unpkg.com/react/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/graphql-playground-react/build/static/js/middleware.js"></script>
+  <script>
+    // eslint-disable-next-line no-undef
+    const root = document.getElementById('root');
+    const middleware = window.graphqlPlayground.middleware;
+    const { createRoot } = window.React;
+    // Render minimal playground pointing at /graphql
+    const el = React.createElement(window.graphqlPlayground.GraphQLPlayground, {
+      endpoint: '/graphql',
+      settings: { 'request.credentials': 'omit' },
+    });
+    // eslint-disable-next-line no-undef
+    createRoot(root).render(el);
+  </script>
+</body>
+</html>

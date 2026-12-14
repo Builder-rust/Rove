@@ -1,0 +1,12 @@
+[package]
+name = "archive-formats"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+anyhow.workspace = true
+sevenz-rust2={version="0.28",default-features=false,features=["aes256","compress","deflate"]}
+tar="0.4.46"
+archive-codecs={path="../archive-codecs"}
+adaptive-engine={path="../adaptive-engine"}

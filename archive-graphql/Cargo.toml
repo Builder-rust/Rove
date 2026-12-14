@@ -1,0 +1,18 @@
+[package]
+name = "archive-graphql"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "GraphQL API for archive-core. Maps every archive-core type so clients request exactly the fields they need — no over-fetching, no wasted tokens."
+
+[[bin]]
+name = "rove-graphql"
+path = "src/main.rs"
+
+[dependencies]
+archive-core.workspace = true
+anyhow.workspace = true
+async-graphql.workspace = true
+async-graphql-axum.workspace = true
+axum.workspace = true
+tokio.workspace = true

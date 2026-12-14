@@ -1,0 +1,3 @@
+# Windows packages must run on machines with no development runtime installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

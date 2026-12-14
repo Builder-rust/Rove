@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Rove">
+  <defs>
+    <linearGradient id="ink" x2="0.7" y2="1">
+      <stop stop-color="#342858"/><stop offset="1" stop-color="#161226"/>
+    </linearGradient>
+    <linearGradient id="ribbon" x2="0.7" y2="1">
+      <stop stop-color="#e5d9ff"/><stop offset="1" stop-color="#946aff"/>
+    </linearGradient>
+  </defs>
+  <rect x="5" y="5" width="246" height="246" rx="55" fill="url(#ink)"/>
+  <path fill="url(#ribbon)" fill-rule="evenodd" d="M55 48H155L206 99L160 145L222 208H168L112 151H93V208H55Z M93 83V117H141L159 99L143 83Z"/>
+  <path d="M112 151L141 117L160 145L136 175Z" fill="#8158e9"/>
+  <path d="M141 117L159 99L206 99L160 145Z" fill="#a988ff"/>
+</svg>

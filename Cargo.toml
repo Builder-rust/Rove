@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["archive-core","archive-cli","archive-security","archive-gui","archive-codecs","archive-formats","adaptive-engine","resource-manager","archive-graphql","rove-setup"]
+
+[workspace.dependencies]
+anyhow = "1"
+tempfile = "3"
+archive-core = {path = "archive-core"}
+archive-security = {path = "archive-security"}
+async-graphql = "7"
+async-graphql-axum = "7"
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

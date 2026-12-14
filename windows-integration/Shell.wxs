@@ -1,0 +1,101 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="Shell" Guid="33B01F3D-F2B8-4898-8E53-24F09B07A561">
+        <RegistryValue Root="HKCU" Key="Software\Rove" Name="Explorer" Type="integer" Value="1" KeyPath="yes"/>
+        <RegistryKey Root="HKCU" Key="Software\Classes\Rove.Archive">
+          <RegistryValue Type="string" Value="Rove archive" />
+          <RegistryKey Key="shell\open\command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\*\shell\Rove.Zip">
+          <RegistryValue Type="string" Value="Compress to ZIP with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --create-zip &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\*\shell\Rove.Seven">
+          <RegistryValue Type="string" Value="Compress to 7z with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --create-7z &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\Directory\shell\Rove.Zip">
+          <RegistryValue Type="string" Value="Compress to ZIP with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --create-zip &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\Directory\shell\Rove.Seven">
+          <RegistryValue Type="string" Value="Compress to 7z with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --create-7z &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryValue Root="HKCU" Key="Software\Classes\.zip\OpenWithProgids" Name="Rove.Archive" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.7z\OpenWithProgids" Name="Rove.Archive" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.rar\OpenWithProgids" Name="Rove.Archive" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.tar\OpenWithProgids" Name="Rove.Archive" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.zst\OpenWithProgids" Name="Rove.Archive" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.gz\OpenWithProgids" Name="Rove.Archive" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.xz\OpenWithProgids" Name="Rove.Archive" Type="string" Value="" />
+        <RegistryValue Root="HKCU" Key="Software\Classes\.lz4\OpenWithProgids" Name="Rove.Archive" Type="string" Value="" />
+        <RegistryKey Root="HKCU" Key="Software\Classes\SystemFileAssociations\.zip\shell\Rove.Test">
+          <RegistryValue Type="string" Value="Test with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --test &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\SystemFileAssociations\.zip\shell\Rove.Extract">
+          <RegistryValue Type="string" Value="Extract to folder with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --extract &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\SystemFileAssociations\.7z\shell\Rove.Test">
+          <RegistryValue Type="string" Value="Test with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --test &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\SystemFileAssociations\.7z\shell\Rove.Extract">
+          <RegistryValue Type="string" Value="Extract to folder with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --extract &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\SystemFileAssociations\.tar\shell\Rove.Test">
+          <RegistryValue Type="string" Value="Test with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --test &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\SystemFileAssociations\.tar\shell\Rove.Extract">
+          <RegistryValue Type="string" Value="Extract to folder with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --extract &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\SystemFileAssociations\.gz\shell\Rove.Test">
+          <RegistryValue Type="string" Value="Test with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --test &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\SystemFileAssociations\.gz\shell\Rove.Extract">
+          <RegistryValue Type="string" Value="Extract to folder with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --extract &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\SystemFileAssociations\.xz\shell\Rove.Test">
+          <RegistryValue Type="string" Value="Test with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --test &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\SystemFileAssociations\.xz\shell\Rove.Extract">
+          <RegistryValue Type="string" Value="Extract to folder with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --extract &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\SystemFileAssociations\.lz4\shell\Rove.Test">
+          <RegistryValue Type="string" Value="Test with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --test &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+        <RegistryKey Root="HKCU" Key="Software\Classes\SystemFileAssociations\.lz4\shell\Rove.Extract">
+          <RegistryValue Type="string" Value="Extract to folder with Rove" />
+          <RegistryValue Name="Icon" Type="string" Value="[#Desktop]" />
+          <RegistryKey Key="command"><RegistryValue Type="string" Value="&quot;[#Desktop]&quot; --extract &quot;%1&quot;" /></RegistryKey>
+        </RegistryKey>
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

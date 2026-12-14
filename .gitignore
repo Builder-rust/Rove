@@ -1,0 +1,15 @@
+/.tools/
+/target/
+/dist/
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/corpus/
+/windows-integration/modern/target/
+*.pdb
+*.log
+*.pfx
+*.p12
+*.snk
+*.key
+.env*
+__pycache__/

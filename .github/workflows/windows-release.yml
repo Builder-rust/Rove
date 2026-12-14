@@ -1,0 +1,66 @@
+name: Rove Windows build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Check formatting and lints
+        shell: pwsh
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Build release binaries
+        shell: pwsh
+        run: |
+          ./installer/Build-RoveRelease.ps1
+          cargo test --locked --release --workspace --exclude archive-gui
+          cargo build --release --locked -p rove-setup
+          cargo build --release --locked -p rove-setup --features offline
+
+      - name: Validate unsigned Explorer component
+        shell: pwsh
+        run: |
+          ./windows-integration/modern/build.ps1 -ValidateFullLayout
+          ./windows-integration/modern/Test-Shell.ps1
+
+      - name: Audit dependencies
+        shell: pwsh
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python scripts/audit.py
+
+      - name: Run package checks
+        shell: pwsh
+        run: |
+          ./installer/Get-CompilerForCI.ps1
+          ./installer/package.ps1 -RequireFreshAudit
+          ./installer/Test-CleanInstall.ps1
+
+      - name: Generate benchmark summaries
+        shell: pwsh
+        run: |
+          ./benchmarks/Measure-Zip.ps1 -Runs 5
+          ./benchmarks/Measure-Desktop.ps1 -Runs 5
+
+      - name: Upload unsigned developer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rove-x64-unsigned-preview
+          if-no-files-found: error
+          path: dist/**

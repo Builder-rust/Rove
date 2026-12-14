@@ -1,0 +1,16 @@
+[package]
+name = "archive-cli"
+version = "0.1.0-beta.1"
+edition = "2024"
+license = "MIT"
+
+[[bin]]
+name="rove"
+path="src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+archive-core.workspace = true
+clap = { version="4", features=["derive"] }
+rpassword = "7"
+ctrlc = "3"

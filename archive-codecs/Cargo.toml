@@ -1,0 +1,13 @@
+[package]
+name = "archive-codecs"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+anyhow.workspace = true
+flate2="1"
+lz4_flex="0.14"
+lzma-rust2="0.26"
+zstd={version="0.14.5",default-features=false,features=["zstdmt"]}
+adaptive-engine={path="../adaptive-engine"}

@@ -1,0 +1,32 @@
+{
+  "cargoAudit": "cargo-audit-audit 0.23.0",
+  "lockSha256Lf": "27eef631664420055c7e37f6d18e73d649927398e42ff85f984559fc9190e791",
+  "yankedCheckRequested": false,
+  "report": {
+    "database": {
+      "advisory-count": 1643,
+      "last-commit": null,
+      "last-updated": null
+    },
+    "lockfile": {
+      "dependency-count": 261
+    },
+    "settings": {
+      "target_arch": [],
+      "target_os": [],
+      "severity": null,
+      "ignore": [],
+      "informational_warnings": [
+        "unmaintained",
+        "unsound",
+        "notice"
+      ]
+    },
+    "vulnerabilities": {
+      "found": false,
+      "count": 0,
+      "list": []
+    },
+    "warnings": {}
+  }
+}

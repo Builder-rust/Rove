@@ -1,0 +1,72 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "components": [
+    {
+      "bom-ref": "rove-shell",
+      "name": "rove-shell",
+      "version": "0.1.0",
+      "type": "library",
+      "licenses": [
+        {
+          "expression": "MIT"
+        }
+      ]
+    },
+    {
+      "bom-ref": "windows-link",
+      "name": "windows-link",
+      "version": "0.2.1",
+      "type": "library",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+        }
+      ],
+      "purl": "pkg:cargo/windows-link@0.2.1"
+    },
+    {
+      "bom-ref": "windows-sys",
+      "name": "windows-sys",
+      "version": "0.61.2",
+      "type": "library",
+      "licenses": [
+        {
+          "expression": "MIT OR Apache-2.0"
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
+        }
+      ],
+      "purl": "pkg:cargo/windows-sys@0.61.2"
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "rove-shell",
+      "dependsOn": [
+        "windows-sys"
+      ]
+    },
+    {
+      "ref": "windows-link",
+      "dependsOn": []
+    },
+    {
+      "ref": "windows-sys",
+      "dependsOn": [
+        "windows-link"
+      ]
+    }
+  ]
+}
