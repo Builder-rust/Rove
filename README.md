@@ -4,18 +4,18 @@
 
 Rove is a free, open-source archive manager for Windows x64. Use the desktop app for everyday archive work, or use the CLI to automate it. Both use the same compression and extraction engine. Archive operations run locally.
 
-[**Download for Windows x64**](https://github.com/Builder-rust/Rove/releases) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
+[**Download for Windows x64**](https://github.com/Builder-rust/Rove/releases/download/v0.1.0-beta.1/RoveSetup.exe) · [Release notes and checksums](https://github.com/Builder-rust/Rove/releases/tag/v0.1.0-beta.1) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
 
 ## Install on Windows
 
-Open [GitHub Releases](https://github.com/Builder-rust/Rove/releases) and, under **Assets** for a published version, select **RoveSetup-Offline-x64.exe**. It is the standalone installer; you do not need Rust or the repository's source ZIP. If no Release offers that asset yet, there is no public installer to download.
+Choose **Download for Windows x64** above to get **RoveSetup.exe** and open it to start setup. It is the standalone installer; you do not need Rust or the repository's source ZIP. The same installer and its checksum are listed in the release assets.
 
 Rove v0.1.0-beta.1 is an **unsigned prerelease**. Windows may warn that the publisher is unverified. Keep Windows security protections enabled. Use only the official release page; if you require a verified publisher, wait for a publicly signed release. A matching checksum helps check file integrity but is not a publisher signature.
 
 To compare your download against **SHA256SUMS.txt** from the same official release:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath .\RoveSetup-Offline-x64.exe
+Get-FileHash -Algorithm SHA256 -LiteralPath .\RoveSetup.exe
 ```
 
 Compare the printed hash with the entry for the exact installer filename. Do not use the file if it differs.
