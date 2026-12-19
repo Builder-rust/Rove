@@ -109,6 +109,7 @@ fn map_options(input: &OptionsInput) -> CoreOptions {
         threads: input.threads,
         memory_mb: input.memory_mb,
         level: input.level,
+        dictionary_mib: None,
         method: input.method.clone(),
         solid: input.solid,
         password: input.password.clone(),

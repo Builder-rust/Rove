@@ -1,5 +1,10 @@
+pub use adaptive_engine::{Capability, Format, READ_ALIASES, SIZE_UNITS, WRITABLE, parse_size};
 use anyhow::{Context, Result, bail, ensure};
 pub use archive_formats::PasswordError;
+
+pub fn archive_path(path: &Path) -> Result<PathBuf> {
+    Ok(split_zip::entry_point(path)?.unwrap_or_else(|| path.to_owned()))
+}
 use archive_security::{self as guard, Index};
 use std::{
     fs::{self, File},
@@ -8,6 +13,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+mod detect;
+mod split_zip;
 mod volumes;
 pub use volumes::is_first_volume;
 mod rar_read;
@@ -27,6 +34,7 @@ pub struct Options {
     pub threads: usize,
     pub memory_mb: u64,
     pub level: Option<u32>,
+    pub dictionary_mib: Option<u32>,
     pub method: String,
     pub solid: bool,
     pub password: Option<String>,
@@ -41,6 +49,7 @@ impl Default for Options {
             threads: 0,
             memory_mb: 256,
             level: None,
+            dictionary_mib: None,
             method: "auto".into(),
             solid: false,
             password: None,
@@ -164,7 +173,7 @@ impl Job<'_> {
         Ok(())
     }
 }
-use adaptive_engine::{Format, Plan};
+use adaptive_engine::Plan;
 use archive_formats::{Sink, Source};
 use resource_manager::Budget;
 impl Sink for Job<'_> {
@@ -268,12 +277,19 @@ fn zip_write(
     Ok(())
 }
 
-fn rar_write(job: &mut Job, files: &[Source], output: &Path) -> Result<()> {
+fn rar_write(
+    job: &mut Job,
+    plan: Plan,
+    files: &[Source],
+    output: &Path,
+    volume: Option<std::num::NonZeroU64>,
+) -> Result<Vec<PathBuf>> {
     use rar_rs::{
-        ArchiveWriter, CompressionLevel, EntryWriteOptions, SolidMode, ThreadCount, WriterOptions,
+        ArchiveWriter, CompressionLevel, DictionarySize, EntryWriteOptions, SolidMode, ThreadCount,
+        WriterOptions,
     };
 
-    let level = match job.opt.level.unwrap_or(3) {
+    let level = match plan.level {
         0 => CompressionLevel::STORE,
         1 => CompressionLevel::FASTEST,
         2 => CompressionLevel::FAST,
@@ -287,38 +303,133 @@ fn rar_write(job: &mut Job, files: &[Source], output: &Path) -> Result<()> {
         } else {
             SolidMode::Disabled
         })
-        .thread_count(ThreadCount::try_from(job.opt.threads)?);
+        .thread_count(ThreadCount::try_from(plan.workers)?);
+    if let Some(bytes) = volume {
+        options = options.volume_size(bytes.get());
+    }
+    if job.opt.dictionary_mib.is_some() {
+        options = options.dictionary_size(DictionarySize::try_from(u64::from(plan.dictionary))?);
+    }
     if let Some(password) = job.opt.password.as_deref() {
         options = options
             .password(password)
             .encrypt_headers(job.opt.encrypt_names);
     }
-    let mut writer = ArchiveWriter::create_with(output, options)
-        .map_err(|error| anyhow::anyhow!(error).context("Could not create RAR archive"))?;
-    for source in files {
-        job.p.name.clone_from(&source.name);
-        job.tick()?;
-        let entry = EntryWriteOptions::new().compression_level(level);
-        if source.dir {
-            writer
-                .add_directory(&source.path, &source.name)
-                .map_err(|error| anyhow::anyhow!(error).context("Could not add RAR directory"))?;
-        } else {
-            writer
-                .add_path_as(&source.path, &source.name, entry)
-                .map_err(|error| anyhow::anyhow!(error).context("Could not add RAR file"))?;
+    let paths = if job.opt.solid && level != CompressionLevel::STORE {
+        // The batch API sizes the shared RAR5 window from the largest
+        // compressed member. Individual adds size it from the first member.
+        use rar_rs::WriteEntry;
+        use std::sync::{Arc, atomic::AtomicU64};
+        use std::time::Duration;
+
+        let options_per_file = EntryWriteOptions::new().compression_level(level);
+        let batch: Vec<_> = files
+            .iter()
+            .map(|source| {
+                if source.dir {
+                    WriteEntry::Directory {
+                        path: &source.path,
+                        name: Some(&source.name),
+                    }
+                } else {
+                    WriteEntry::File {
+                        path: &source.path,
+                        name: Some(&source.name),
+                        options: options_per_file,
+                    }
+                }
+            })
+            .collect();
+        let progress = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let paths = std::thread::scope(|scope| -> Result<Vec<PathBuf>> {
+            let worker_progress = progress.clone();
+            let worker_stop = stop.clone();
+            let worker = std::thread::Builder::new()
+                .name("rar-solid-writer".into())
+                .spawn_scoped(scope, move || -> Result<Vec<PathBuf>> {
+                    let options = options.with_progress(move |done, _| {
+                        worker_progress.store(done, Ordering::Relaxed)
+                    });
+                    let mut writer = ArchiveWriter::create_with(output, options)
+                        .context("Could not create RAR archive")?;
+                    writer.set_cancel_flag(Some(worker_stop))?;
+                    writer
+                        .add_batch(&batch)
+                        .context("Could not compress solid RAR archive")?;
+                    Ok(writer.finish()?.into_volume_paths())
+                })?;
+            while !worker.is_finished() {
+                job.p.done = progress.load(Ordering::Relaxed).min(job.p.total);
+                if let Err(error) = job.tick() {
+                    stop.store(true, Ordering::Relaxed);
+                    let _ = worker.join();
+                    return Err(error);
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("RAR compression worker failed"))?
+        })?;
+        // Check the staged member sizes before reporting completion; the
+        // backend's progress callback is advisory and may include retries.
+        let reader = rar_read::open(&paths[0], job.opt.password.as_deref())?;
+        ensure!(
+            reader.entries().count() == files.len(),
+            "RAR member count changed during compression"
+        );
+        for (reference, source) in reader.entries().zip(files) {
+            let entry = reference.metadata();
+            ensure!(
+                entry.size() == source.size && entry.is_dir() == source.dir,
+                "Input changed while compressing: {}",
+                source.name
+            );
         }
-        job.p.done = job
+        job.p.done = job.p.total;
+        paths
+    } else {
+        let mut writer =
+            ArchiveWriter::create_with(output, options).context("Could not create RAR archive")?;
+        for source in files {
+            job.p.name.clone_from(&source.name);
+            job.tick()?;
+            let entry = EntryWriteOptions::new().compression_level(level);
+            if source.dir {
+                writer
+                    .add_directory(&source.path, &source.name)
+                    .context("Could not add RAR directory")?;
+            } else {
+                writer
+                    .add_path_as(&source.path, &source.name, entry)
+                    .context("Could not add RAR file")?;
+            }
+            job.p.done = job
+                .p
+                .done
+                .checked_add(source.size)
+                .context("RAR write size overflow")?;
+        }
+        writer
+            .finish()
+            .context("Could not finish RAR archive")?
+            .into_volume_paths()
+    };
+    ensure!(paths.len() <= volumes::MAX_PARTS, "Too many RAR volumes");
+    for path in &paths {
+        let size = fs::metadata(path)?.len();
+        ensure!(
+            volume.is_none_or(|bytes| size <= bytes.get()),
+            "RAR encoder exceeded the requested volume size"
+        );
+        job.p.archive_bytes = job
             .p
-            .done
-            .checked_add(source.size)
-            .context("RAR write size overflow")?;
+            .archive_bytes
+            .checked_add(size)
+            .context("RAR size overflow")?;
     }
-    let report = writer
-        .finish()
-        .map_err(|error| anyhow::anyhow!(error).context("Could not finish RAR archive"))?;
-    job.p.archive_bytes = report.primary_path().metadata()?.len();
-    Ok(())
+    Ok(paths)
 }
 struct PartReader<'a> {
     file: File,
@@ -478,6 +589,10 @@ pub fn modify_zip(
     comment: Option<&[u8]>,
 ) -> Result<()> {
     let archive = archive_for_edit(archive)?;
+    ensure!(
+        Format::suffix(&archive, false).is_some_and(|(suffix, _)| suffix == "zip"),
+        "Only .zip files can be edited"
+    );
     let options = Options {
         password: password.map(str::to_owned),
         ..Options::default()
@@ -494,6 +609,26 @@ pub fn modify_zip(
     let budget = Budget::new(options.memory_mb, options.threads, false)?;
     let left = std::cell::Cell::new(0);
     let mut source = zip_read::open(open_archive(&archive)?, &left, budget)?;
+    let signed_jar = (0..source.len()).try_fold(false, |signed, i| -> Result<bool> {
+        let entry = source.by_index_data(i)?;
+        let name = entry.name()?.to_ascii_uppercase();
+        Ok(signed
+            || name.strip_prefix("META-INF/").is_some_and(|n| {
+                n.starts_with("SIG-")
+                    || [".SF", ".RSA", ".DSA", ".EC"]
+                        .iter()
+                        .any(|ext| n.ends_with(ext))
+            })
+            || name == "ANDROIDMANIFEST.XML")
+    })?;
+    ensure!(
+        !signed_jar
+            && !detect::apk_signing_block(
+                &open_archive(&archive)?,
+                source.central_directory_start()
+            )?,
+        "Signed application packages cannot be edited"
+    );
     let mut temp = tempfile::Builder::new()
         .suffix(".zip")
         .tempfile_in(archive.parent().context("Missing archive parent")?)?;
@@ -663,8 +798,7 @@ fn archive_for_edit(archive: &Path) -> Result<PathBuf> {
         .context("Could not resolve archive path")
 }
 
-/// Write one 7z byte stream directly into compatible numbered volumes.
-/// `output` is the base name (for example, `Backup.7z`); open `Backup.7z.001`.
+/// Write native ZIP, RAR5, or 7-Zip volumes using the selected archive's naming rules.
 pub fn create_volumes(
     inputs: &[PathBuf],
     output: &Path,
@@ -772,42 +906,36 @@ fn run_inner(
     } else {
         &inputs[0]
     };
-    let volume_base = if action == Action::Create {
-        None
-    } else {
-        volumes::base(archive)?
-    };
-    let format = Format::parse(volume_base.as_deref().unwrap_or(archive))?;
-    ensure!(
-        volume_bytes.is_none() || matches!(format, Format::Seven | Format::Zip),
-        "Volumes require 7z or ZIP output"
-    );
     let budget = Budget::new(opt.memory_mb, opt.threads, opt.mode == "eco")?;
-    ensure!(
-        opt.password.is_none() || matches!(format, Format::Zip | Format::Seven | Format::Rar),
-        "This archive format does not support passwords"
-    );
     ensure!(
         opt.password.as_ref().is_none_or(|p| !p.is_empty()),
         "Password cannot be empty"
     );
-    ensure!(
-        !opt.encrypt_names
-            || matches!(format, Format::Seven | Format::Rar) && opt.password.is_some(),
-        "Encrypting filenames requires 7z or RAR creation with a password"
-    );
-    ensure!(
-        !opt.solid || matches!(format, Format::Seven | Format::Rar),
-        "Solid mode requires 7z or RAR"
-    );
-    ensure!(
-        opt.comment
-            .as_ref()
-            .is_none_or(|comment| format == Format::Zip && comment.len() <= u16::MAX as usize),
-        "Only ZIP supports comments of up to 65,535 UTF-8 bytes"
-    );
-    job.p.algorithm = format.method().into();
     if action == Action::Create {
+        let format = Format::parse(archive)?;
+        if let Some(bytes) = volume_bytes {
+            format.validate_volume(bytes)?;
+            volumes::check_filesystem(archive, bytes)?;
+        }
+        ensure!(
+            opt.password.is_none() || format.encryption(),
+            "This archive format does not support passwords"
+        );
+        ensure!(
+            !opt.encrypt_names || format.solid() && opt.password.is_some(),
+            "Encrypting filenames requires 7z or RAR creation with a password"
+        );
+        ensure!(
+            !opt.solid || format.solid(),
+            "Solid mode requires 7z or RAR"
+        );
+        ensure!(
+            opt.comment
+                .as_ref()
+                .is_none_or(|comment| format.comment() && comment.len() <= u16::MAX as usize),
+            "Only ZIP supports comments of up to 65,535 UTF-8 bytes"
+        );
+        job.p.algorithm = format.method().into();
         let encryption = opt
             .password
             .as_deref()
@@ -816,8 +944,19 @@ fn run_inner(
                 password,
                 names: opt.encrypt_names,
             });
-        let files = scan(inputs, &mut job, archive)?;
-        let plan = Plan::choose(
+        let mut files = scan(inputs, &mut job, archive)?;
+        if format == Format::Seven && opt.solid {
+            // Similar file types benefit from the same LZMA2 history.
+            files.sort_by_cached_key(|source| {
+                let extension = Path::new(&source.name).extension().unwrap_or_default();
+                (
+                    !source.dir,
+                    extension.to_ascii_lowercase(),
+                    source.name.clone(),
+                )
+            });
+        }
+        let mut plan = Plan::choose(
             format,
             &opt.mode,
             opt.level,
@@ -825,43 +964,51 @@ fn run_inner(
             budget,
             job.p.total,
         )?;
-        if let Some(bytes) = volume_bytes {
-            let mut staged = volumes::VolumeWriter::new(archive, bytes)?;
-            if format == Format::Zip {
-                zip_write(plan, &mut job, &files, &mut staged)?;
-            } else {
-                job.p.workers = plan.workers;
-                archive_formats::write(plan, opt.solid, encryption, &files, &mut staged, &mut job)?;
-            }
+        if let Some(mib) = opt.dictionary_mib {
+            plan.set_dictionary(mib)?;
+        }
+        if format == Format::Rar {
+            let archive = output_in_verified_parent(archive)?;
+            let _lock = volumes::reserve(&archive)?;
+            ensure!(!archive.try_exists()?, "Archive already exists");
+            let stage = tempfile::tempdir_in(guard::parent(&archive)?)?;
+            let staged = stage
+                .path()
+                .join(archive.file_name().context("Missing RAR output name")?);
+            let volumes = rar_write(&mut job, plan, &files, &staged, volume_bytes)?;
             ensure!(job.p.done == job.p.total, "Input changed while compressing");
-            staged.close_current()?;
-            job.p.archive_bytes = staged.len();
             if verify {
-                verify_archive(&mut job, |test| {
-                    read_volumes(test, staged.reader()?, format, budget)
-                })?;
+                verify_archive(&mut job, |test| rar_read::read(test, &volumes[0], budget))?;
             }
             job.tick()?;
-            staged.publish(cancel)?;
-        } else {
-            let archive = output_in_verified_parent(archive)?;
-            if format == Format::Rar {
-                ensure!(!archive.try_exists()?, "Archive already exists");
-                let stage = tempfile::tempdir_in(guard::parent(&archive)?)?;
-                let staged = stage.path().join("archive.rar");
-                rar_write(&mut job, &files, &staged)?;
+            let moves = volumes
+                .into_iter()
+                .map(|path| {
+                    let to = archive.with_file_name(path.file_name().expect("RAR volume filename"));
+                    (path, to)
+                })
+                .collect();
+            volumes::publish(moves, cancel)?;
+        } else if let Some(bytes) = volume_bytes {
+            if format == Format::Zip {
+                split_zip::create(&mut job, plan, &files, archive, bytes, verify)?;
+            } else {
+                let mut staged = volumes::VolumeWriter::new(archive, bytes)?;
+                job.p.workers = plan.workers;
+                archive_formats::write(plan, opt.solid, encryption, &files, &mut staged, &mut job)?;
                 ensure!(job.p.done == job.p.total, "Input changed while compressing");
+                staged.close_current()?;
+                job.p.archive_bytes = staged.len();
                 if verify {
-                    verify_archive(&mut job, |test| rar_read::read(test, &staged, budget))?;
+                    verify_archive(&mut job, |test| {
+                        read_volumes(test, staged.reader()?, format, budget)
+                    })?;
                 }
                 job.tick()?;
-                guard::parent(&archive)?;
-                shell::publish(&staged, &archive)?;
-                return Ok(Report {
-                    entries: job.entries,
-                    stats: job.p,
-                });
+                staged.publish(cancel)?;
             }
+        } else {
+            let archive = output_in_verified_parent(archive)?;
             let mut tmp = tempfile::NamedTempFile::new_in(
                 archive.parent().context("Missing archive parent")?,
             )?;
@@ -900,13 +1047,26 @@ fn run_inner(
         } else {
             None
         };
-        if volume_base.is_some() {
-            let reader = volumes::VolumeReader::from_first(archive)?;
+        if volumes::base(archive)?.is_some() {
+            let mut reader = volumes::VolumeReader::from_first(archive)?;
+            let format = detect::kind(&mut reader, archive)?;
+            job.p.algorithm = format.method().into();
             read_volumes(&mut job, reader, format, budget)?;
         } else {
-            let file = open_archive(archive)?;
+            let last = split_zip::entry_point(archive)?;
+            let archive = last.as_deref().unwrap_or(archive);
+            guard::ancestors(archive)?;
+            let mut file = open_archive(archive)?;
             job.p.archive_bytes = file.metadata()?.len();
-            read_entries(&mut job, file, format, archive, budget)?;
+            let detected = detect::kind(&mut file, archive);
+            if let Some(reader) = split_zip::probe(archive, &file, last.is_some(), &detected)? {
+                job.p.archive_bytes = reader.physical_size;
+                zip_read::read_numbered(&mut job, reader, budget)?;
+            } else {
+                let format = detected?;
+                job.p.algorithm = format.method().into();
+                read_entries(&mut job, file, format, archive, budget)?;
+            }
         }
         job.tick()?;
         if let Some(stage) = stage {
@@ -995,31 +1155,10 @@ fn read_entries(
         Format::Zip => zip_read::read(job, file, budget)?,
         Format::Seven => read_seven(job, file, budget)?,
         Format::Rar => rar_read::read(job, archive, budget)?,
-        _ => {
-            let mut decoder = archive_codecs::decode(format, file, budget.mb)?;
-            if matches!(format, Format::Tar | Format::TarZst) {
-                let cap = job.opt.limit.saturating_add(128 << 20);
-                let mut limited = (&mut decoder).take(cap);
-                archive_formats::tar_read(&mut limited, job)?;
-                if job.action == Action::Test && format == Format::TarZst {
-                    // TAR ends before the compressed stream. Read through its
-                    // trailer so a damaged Zstandard checksum fails the test.
-                    loop {
-                        job.tick()?;
-                        if limited.read(&mut job.buf)? == 0 {
-                            break;
-                        }
-                    }
-                }
-                ensure!(limited.limit() > 0, "TAR output limit exceeded");
-            } else {
-                let name = archive
-                    .file_stem()
-                    .and_then(|x| x.to_str())
-                    .context("Invalid name")?;
-                job.receive(name.into(), None, false, &mut decoder)?;
-            }
+        Format::Cab => {
+            archive_formats::cab_read(file, job.action == Action::List, job.opt.limit, job)?
         }
+        _ => detect::unpack_stream(job, file, format, archive, budget)?,
     }
     Ok(())
 }

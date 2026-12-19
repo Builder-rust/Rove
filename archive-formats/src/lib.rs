@@ -8,9 +8,12 @@ use sevenz_rust2::{
 use std::{
     cell::RefCell,
     fs::File,
-    io::{self, BufReader, BufWriter, Read, Seek, Write},
+    io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::PathBuf,
 };
+
+mod unix;
+pub use unix::{ar_read, cpio_read};
 
 pub struct Source {
     pub path: PathBuf,
@@ -142,7 +145,7 @@ pub fn write(
             }
             a.finish()?;
         }
-        Format::Tar | Format::TarZst => {
+        format if format.tar() => {
             let append = |writer: &mut dyn Write| -> Result<()> {
                 let mut t = tar::Builder::new(writer);
                 for s in files {
@@ -166,6 +169,8 @@ pub fn write(
                 archive_codecs::encode(plan, &mut w, append)?;
             }
         }
+        Format::Ar => unix::ar_write(files, &mut w, input)?,
+        Format::Cpio => unix::cpio_write(files, &mut w, input)?,
         _ => {
             ensure!(
                 files.len() == 1 && !files[0].dir,
@@ -178,6 +183,71 @@ pub fn write(
         }
     }
     w.flush()?;
+    Ok(())
+}
+
+pub fn cab_read(
+    reader: impl Read + Seek,
+    list: bool,
+    limit: u64,
+    sink: &mut impl Sink,
+) -> Result<()> {
+    let mut reader = BufReader::new(reader);
+    let mut header = [0; 36];
+    reader.read_exact(&mut header)?;
+    let word = |i| u16::from_le_bytes(header[i..i + 2].try_into().unwrap());
+    let dword = |i| u32::from_le_bytes(header[i..i + 4].try_into().unwrap());
+    ensure!(
+        word(30) & !4 == 0 && word(34) == 0,
+        "Spanned CAB sets are unsupported"
+    );
+    let files = word(28);
+    ensure!(files <= 4096, "CAB member limit exceeded (4096)");
+    let table = u64::from(dword(16));
+    let end = u64::from(dword(8));
+    ensure!(
+        (36..=end).contains(&table) && end == reader.seek(SeekFrom::End(0))?,
+        "Invalid CAB size or file table offset"
+    );
+    reader.seek(SeekFrom::Start(table))?;
+    let mut work = 0u64;
+    let mut name = Vec::new();
+    // The library decodes from the start of a folder for each member. Bound
+    // repeated decompression as well as the size of the published payload.
+    for _ in 0..files {
+        let mut entry = [0; 16];
+        reader.read_exact(&mut entry)?;
+        let size = u32::from_le_bytes(entry[..4].try_into().unwrap());
+        let offset = u32::from_le_bytes(entry[4..8].try_into().unwrap());
+        ensure!(
+            offset.checked_add(size).is_some(),
+            "CAB member offset overflow"
+        );
+        work += u64::from(offset) + u64::from(size);
+        ensure!(work <= limit, "CAB expanded work limit exceeded");
+        name.clear();
+        (&mut reader).take(4097).read_until(0, &mut name)?;
+        ensure!(
+            name.last() == Some(&0) && name.len() > 1,
+            "Invalid CAB filename"
+        );
+    }
+    reader.rewind()?;
+    let mut cabinet = cab::Cabinet::new(reader)?;
+    let mut files = Vec::new();
+    for folder in cabinet.folder_entries() {
+        for file in folder.file_entries() {
+            files.push((file.name().to_owned(), u64::from(file.uncompressed_size())));
+        }
+    }
+    for (name, size) in files {
+        if list {
+            sink.receive(name, Some(size), false, &mut io::empty())?;
+        } else {
+            let mut reader = cabinet.read_file(&name)?;
+            sink.receive(name, Some(size), false, &mut reader)?;
+        }
+    }
     Ok(())
 }
 

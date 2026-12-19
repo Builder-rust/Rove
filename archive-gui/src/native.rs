@@ -7,16 +7,11 @@ fn main() -> std::process::ExitCode {
     let mut args = std::env::args_os().skip(1);
     let verb = args.next();
     let ok = match verb.as_ref().and_then(|s| s.to_str()) {
-        Some("--create" | "--advanced" | "--create-zip" | "--create-7z") => {
-            let verb = verb.as_ref().and_then(|s| s.to_str()).unwrap_or_default();
+        Some(verb @ ("--create" | "--advanced" | "--create-zip" | "--create-7z")) => {
+            // Explorer's format verbs are presets, not permission to start writing.
             let format = if verb == "--create-zip" { "zip" } else { "7z" };
             let paths = args.map(std::path::PathBuf::from).collect();
-            win32::create::run(
-                std::ptr::null_mut(),
-                paths,
-                format,
-                matches!(verb, "--create-zip" | "--create-7z"),
-            )
+            win32::create::run(std::ptr::null_mut(), paths, format)
         }
         Some(
             "--extract" | "--extract-here" | "--extract-folder" | "--extract-separate" | "--test"

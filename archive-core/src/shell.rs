@@ -2,10 +2,6 @@ use super::*;
 
 /// Inspect the central directory without attempting to unlock file contents.
 pub fn encrypted(archive: &Path) -> Result<bool> {
-    let base = volumes::base(archive)?;
-    if Format::parse(base.as_deref().unwrap_or(archive))? != Format::Zip {
-        return Ok(false);
-    }
     fn inspect(reader: impl Read + io::Seek) -> Result<bool> {
         let left = std::cell::Cell::new(0);
         let zip = zip_read::open(reader, &left, Budget::new(256, 1, false)?)?;
@@ -16,10 +12,25 @@ pub fn encrypted(archive: &Path) -> Result<bool> {
         }
         Ok(false)
     }
-    if base.is_some() {
-        inspect(volumes::VolumeReader::from_first(archive)?)
+    if volumes::base(archive)?.is_some() {
+        let mut reader = volumes::VolumeReader::from_first(archive)?;
+        if detect::kind(&mut reader, archive)? == Format::Zip {
+            inspect(reader)
+        } else {
+            Ok(false)
+        }
     } else {
-        inspect(open_archive(archive)?)
+        let entry = split_zip::entry_point(archive)?;
+        let archive = entry.as_deref().unwrap_or(archive);
+        let mut file = open_archive(archive)?;
+        let detected = detect::kind(&mut file, archive);
+        if let Some(reader) = split_zip::probe(archive, &file, entry.is_some(), &detected)? {
+            inspect(reader)
+        } else if detected? == Format::Zip {
+            inspect(file)
+        } else {
+            Ok(false)
+        }
     }
 }
 

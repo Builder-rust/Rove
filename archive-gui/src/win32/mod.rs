@@ -8,6 +8,9 @@ mod job;
 pub mod manager;
 pub(crate) mod native_ui;
 pub mod operation;
+mod updates_ui;
+mod update_preferences;
+mod update_check;
 pub fn open_folder(owner: windows_sys::Win32::Foundation::HWND, path: &std::path::Path) {
     use windows_sys::{
         Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},

@@ -12,7 +12,67 @@ use std::{
 };
 use tempfile::{TempDir, TempPath};
 
-const MAX_PARTS: usize = 10_000;
+pub(super) const MAX_PARTS: usize = 10_000;
+
+#[cfg(windows)]
+pub(super) fn check_filesystem(output: &Path, bytes: NonZeroU64) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    unsafe extern "system" {
+        fn GetVolumePathNameW(file: *const u16, volume: *mut u16, len: u32) -> i32;
+        fn GetVolumeInformationW(
+            root: *const u16,
+            name: *mut u16,
+            name_len: u32,
+            serial: *mut u32,
+            component_len: *mut u32,
+            flags: *mut u32,
+            fs_name: *mut u16,
+            fs_len: u32,
+        ) -> i32;
+    }
+    if bytes.get() <= u64::from(u32::MAX) {
+        return Ok(());
+    }
+    let parent = guard::parent(output)?.canonicalize()?;
+    let path: Vec<_> = parent.as_os_str().encode_wide().chain([0]).collect();
+    let mut root = vec![0u16; 32_768];
+    let mut filesystem = [0u16; 32];
+    use std::ptr::null_mut;
+    // Some remote filesystem providers do not report a volume type. In that
+    // case the staged write still propagates filesystem errors before publish.
+    let known = unsafe {
+        GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), root.len() as u32) != 0
+            && GetVolumeInformationW(
+                root.as_ptr(),
+                null_mut(),
+                0,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                filesystem.as_mut_ptr(),
+                filesystem.len() as u32,
+            ) != 0
+    };
+    if known {
+        let end = filesystem
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(filesystem.len());
+        ensure!(
+            !matches!(
+                String::from_utf16_lossy(&filesystem[..end]).as_str(),
+                "FAT" | "FAT32"
+            ),
+            "The destination filesystem allows at most 4,294,967,295 bytes per volume"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(super) fn check_filesystem(_: &Path, _: NonZeroU64) -> Result<()> {
+    Ok(())
+}
 
 fn part_number(name: &str) -> Option<(&str, usize)> {
     let (base, index) = name.rsplit_once('.')?;
@@ -111,7 +171,7 @@ impl VolumeReader {
         Self::new(parts(&base)?)
     }
 
-    fn new(numbered: Vec<(usize, PathBuf)>) -> Result<Self> {
+    pub(super) fn new(numbered: Vec<(usize, PathBuf)>) -> Result<Self> {
         ensure!(!numbered.is_empty(), "No archive volumes found");
         let mut parts = Vec::with_capacity(numbered.len());
         let mut len = 0u64;
@@ -142,6 +202,13 @@ impl VolumeReader {
 
     pub fn len(&self) -> u64 {
         self.len
+    }
+
+    pub(super) fn disk_offset(&self, disk: usize, offset: u64) -> Result<u64> {
+        let end = self.parts.get(disk).context("Missing ZIP disk")?.0;
+        let start = disk.checked_sub(1).map_or(0, |i| self.parts[i].0);
+        ensure!(offset <= end - start, "Invalid ZIP disk-relative offset");
+        Ok(start + offset)
     }
 }
 
@@ -240,50 +307,60 @@ impl VolumeWriter {
 
     pub fn publish(mut self, cancel: &AtomicBool) -> Result<()> {
         self.close_current()?;
-        guard::parent(&self.base)?;
-        let mut lock_name = self.base.as_os_str().to_os_string();
-        lock_name.push(".rove-lock");
-        let lock_name = PathBuf::from(lock_name);
-        // Serialize publication by base name so two different part counts
-        // cannot race. Only this instance owns the newly created lock path.
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_name)
-            .context("Could not reserve the volume output name")?;
-        let _lock = TempPath::try_from_path(lock_name)?;
+        let _lock = reserve(&self.base)?;
         ensure!(!self.base.try_exists()?, "Archive already exists");
         ensure!(
             parts(&self.base)?.is_empty(),
             "A volume with this archive name already exists"
         );
-
-        let mut moved = Vec::<(PathBuf, PathBuf)>::new();
-        // Publish backwards: a visible first volume means the full set is ready.
-        for (index, from) in self.numbered_parts().rev() {
-            let to = part(&self.base, index);
-            let result = (|| {
-                ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
-                TempPath::try_from_path(&from)?.persist_noclobber(&to)?;
-                Ok::<_, anyhow::Error>(())
-            })();
-            if let Err(error) = result {
-                for (published, staged) in moved.iter().rev() {
-                    // Roll back only paths published by this operation. Moving
-                    // them back lets the staging directory own cleanup again.
-                    super::shell::publish(published, staged).with_context(|| {
-                        format!(
-                            "Could not remove an incomplete volume: {}",
-                            published.display()
-                        )
-                    })?;
-                }
-                return Err(error).context("Could not publish archive volumes");
-            }
-            moved.push((to, from));
-        }
-        Ok(())
+        let volumes = self
+            .numbered_parts()
+            .map(|(index, from)| (from, part(&self.base, index)))
+            .collect();
+        publish(volumes, cancel)
     }
+}
+
+pub(super) fn reserve(base: &Path) -> Result<TempPath> {
+    guard::parent(base)?;
+    let mut lock_name = base.as_os_str().to_os_string();
+    lock_name.push(".rove-lock");
+    let lock_name = PathBuf::from(lock_name);
+    // Serialize publication by base name so two different part counts
+    // cannot race. Only this instance owns the newly created lock path.
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&lock_name)
+        .context("Could not reserve the volume output name")?;
+    Ok(TempPath::try_from_path(lock_name)?)
+}
+
+/// Publish the entry-point volume last.
+pub(super) fn publish(volumes: Vec<(PathBuf, PathBuf)>, cancel: &AtomicBool) -> Result<()> {
+    let mut moved = Vec::<(PathBuf, PathBuf)>::new();
+    for (from, to) in volumes.into_iter().rev() {
+        let result = (|| {
+            ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
+            TempPath::try_from_path(&from)?.persist_noclobber(&to)?;
+            Ok::<_, anyhow::Error>(())
+        })();
+        if let Err(error) = result {
+            for (published, staged) in moved.iter().rev() {
+                // Roll back only paths published by this operation. Moving
+                // them back lets the staging directory own cleanup again.
+                super::shell::publish(published, staged).with_context(|| {
+                    format!(
+                        "Could not remove an incomplete volume: {}",
+                        published.display()
+                    )
+                })?;
+            }
+            return Err(error).context("Could not publish archive volumes");
+        }
+        moved.push((to, from));
+    }
+    Ok(())
 }
 
 impl Write for VolumeWriter {

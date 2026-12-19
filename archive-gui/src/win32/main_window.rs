@@ -480,7 +480,7 @@ unsafe extern "system" fn wndproc(
         WM_COMMAND if wparam as u16 as usize == MAIN_BTN_ADD => {
             // The owned Create dialog pumps messages to the manager. Do not
             // borrow manager state across its modal loop.
-            super::create::run(hwnd, Vec::new(), "7z", false);
+            super::create::run(hwnd, Vec::new(), "7z");
             0
         }
         WM_NCCREATE => 1,

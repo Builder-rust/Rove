@@ -23,7 +23,9 @@ use super::{
     job::{self, Outcome, Request, Running, Work},
     native_ui::{GAP, LogRect, PAD, Skin, Ui, error, get_text, picker, wide},
 };
-use archive_core::{Action, Options};
+use archive_core::{
+    Action, Capability as Format, Options, SIZE_UNITS, WRITABLE as FORMATS, parse_size,
+};
 
 const COMPRESS: i32 = IDOK;
 const CANCEL: i32 = IDCANCEL;
@@ -45,11 +47,11 @@ const VERIFY: i32 = 614;
 const OPEN_FOLDER: i32 = 615;
 const SOLID: i32 = 616;
 const PASSWORD: i32 = 617;
-const SPLIT: i32 = 618;
+const FORMAT_SEARCH: i32 = 618;
 const VOLUME_LABEL: i32 = 619;
 const VOLUME_SIZE: i32 = 620;
 const VOLUME_UNIT: i32 = 621;
-const VOLUME_PRESET: i32 = 622;
+const VOLUME_PREVIEW: i32 = 622;
 const TABS: i32 = 623;
 const MEMORY_LABEL: i32 = 624;
 const MEMORY: i32 = 625;
@@ -64,6 +66,8 @@ const TARGET: i32 = 633;
 const TARGET_UNIT: i32 = 634;
 const TARGET_ESTIMATE: i32 = 635;
 const ENCRYPT_NAMES: i32 = 636;
+const DICTIONARY_LABEL: i32 = 637;
+const DICTIONARY: i32 = 638;
 const PROGRESS_TIMER: usize = 1;
 
 const EDITABLE: &[i32] = &[
@@ -72,6 +76,7 @@ const EDITABLE: &[i32] = &[
     FILES,
     FOLDER,
     FORMAT,
+    FORMAT_SEARCH,
     PROFILE,
     METHOD,
     LEVEL,
@@ -80,12 +85,11 @@ const EDITABLE: &[i32] = &[
     SOLID,
     PASSWORD,
     ENCRYPT_NAMES,
-    SPLIT,
     VOLUME_SIZE,
     VOLUME_UNIT,
-    VOLUME_PRESET,
     TABS,
     MEMORY,
+    DICTIONARY,
     WORKERS,
     INPUT_LIST,
     REMOVE_INPUT,
@@ -118,110 +122,13 @@ const PAGES: &[Page] = &[
 ];
 const PROFILE_LABELS: &[&str] = &[
     "Smart (recommended)",
-    "Turbo",
-    "Balanced",
+    "Fastest",
+    "Fast",
+    "Normal",
     "Maximum",
+    "Ultra",
     "Eco",
     "Custom",
-];
-const VOLUME_UNITS: &[&str] = &["Bytes", "KB", "MB", "GB", "KiB", "MiB", "GiB"];
-const VOLUME_MULTIPLIERS: &[u64] = &[
-    1,
-    1_000,
-    1_000_000,
-    1_000_000_000,
-    1 << 10,
-    1 << 20,
-    1 << 30,
-];
-const PRESETS: &[(&str, &str, usize)] = &[
-    ("100 MB", "100", 2),
-    ("500 MB", "500", 2),
-    ("700 MB", "700", 2),
-    ("1 GB", "1", 3),
-    ("2 GB", "2", 3),
-    ("3.9 GB", "3.9", 3),
-    ("4 GB", "4", 3),
-    ("4.7 GB", "4.7", 3),
-    ("10 GB", "10", 3),
-    ("FAT32 safe (4095 MiB)", "4095", 5),
-];
-
-#[derive(Clone, Copy)]
-struct Format {
-    suffix: &'static str,
-    label: &'static str,
-    method: &'static str,
-    codec: &'static str,
-    max_level: usize,
-    stream: bool,
-}
-
-const FORMATS: &[Format] = &[
-    Format {
-        suffix: "zip",
-        label: "ZIP (.zip)",
-        method: "deflate",
-        codec: "Deflate",
-        max_level: 9,
-        stream: false,
-    },
-    Format {
-        suffix: "7z",
-        label: "7-Zip (.7z)",
-        method: "lzma2",
-        codec: "LZMA2",
-        max_level: 9,
-        stream: false,
-    },
-    Format {
-        suffix: "rar",
-        label: "RAR (.rar)",
-        method: "rar",
-        codec: "RAR",
-        max_level: 5,
-        stream: false,
-    },
-    Format {
-        suffix: "tar",
-        label: "TAR (.tar)",
-        method: "store",
-        codec: "Store (no compression)",
-        max_level: 0,
-        stream: false,
-    },
-    Format {
-        suffix: "tar.zst",
-        label: "TAR + Zstandard (.tar.zst)",
-        method: "zstd",
-        codec: "Zstandard",
-        max_level: 19,
-        stream: false,
-    },
-    Format {
-        suffix: "gz",
-        label: "Gzip (.gz) · Single file",
-        method: "deflate",
-        codec: "Deflate",
-        max_level: 9,
-        stream: true,
-    },
-    Format {
-        suffix: "xz",
-        label: "XZ (.xz) · Single file",
-        method: "xz",
-        codec: "LZMA2",
-        max_level: 9,
-        stream: true,
-    },
-    Format {
-        suffix: "lz4",
-        label: "LZ4 (.lz4) · Single file",
-        method: "lz4",
-        codec: "LZ4",
-        max_level: 0,
-        stream: true,
-    },
 ];
 
 struct Dialog {
@@ -231,13 +138,14 @@ struct Dialog {
     panel_y: Cell<i32>,
     column_x: Cell<i32>,
     format: Cell<usize>,
+    format_matches: RefCell<Vec<usize>>,
     inputs: RefCell<Vec<PathBuf>>,
+    destination: RefCell<Option<PathBuf>>,
     password: RefCell<Option<String>>,
     decimal: String,
     running: RefCell<Option<Running>>,
     status: RefCell<(String, bool)>,
     close_after_cancel: Cell<bool>,
-    succeeded: Cell<bool>,
 }
 
 impl Dialog {
@@ -250,8 +158,10 @@ impl Dialog {
                 Some(wndproc),
                 COMPRESS,
             )?,
-            format: Cell::new(FORMATS.iter().position(|f| f.suffix == format).unwrap_or(1)),
+            format: Cell::new(FORMATS.iter().position(|f| f.suffix == format).unwrap_or(0)),
+            format_matches: RefCell::default(),
             inputs: RefCell::new(paths),
+            destination: RefCell::default(),
             password: RefCell::default(),
             decimal: decimal_separator(),
             size: Cell::default(),
@@ -261,7 +171,6 @@ impl Dialog {
             running: RefCell::default(),
             status: RefCell::default(),
             close_after_cancel: Cell::default(),
-            succeeded: Cell::default(),
         });
         SetWindowLongPtrW(
             dialog.ui.hwnd,
@@ -284,6 +193,8 @@ impl Dialog {
         ui.button(FOLDER, "Add f&older…")?;
         ui.label(FORMAT_LABEL, "Archive fo&rmat")?;
         ui.combo(FORMAT)?;
+        let search = ui.edit(FORMAT_SEARCH, false)?;
+        SendMessageW(search, EM_SETCUEBANNER, 0, w!("Search formats") as isize);
         ui.label(PROFILE_LABEL, "Compression &profile")?;
         ui.combo(PROFILE)?;
         ui.label(METHOD_LABEL, "Compression &method")?;
@@ -295,29 +206,26 @@ impl Dialog {
         ui.check(SOLID, "Create &solid archive", false)?;
         ui.button(PASSWORD, "Set pass&word…")?;
         ui.check(ENCRYPT_NAMES, "Encrypt file&names", false)?;
-        ui.check(SPLIT, "Split &into volumes", false)?;
-        ui.label(VOLUME_LABEL, "&Volume size")?;
-        let size = ui.edit(VOLUME_SIZE, false)?;
-        SendMessageW(size, EM_SETLIMITTEXT, 64, 0);
-        ui.set(VOLUME_SIZE, "100");
+        ui.label(VOLUME_LABEL, "Split into &volumes, size")?;
+        ui.edit(VOLUME_SIZE, false)?;
         ui.combo(VOLUME_UNIT)?;
-        ui.combo(VOLUME_PRESET)?;
-        ui.fill_combo(VOLUME_UNIT, VOLUME_UNITS, 2);
-        let presets: Vec<&str> = std::iter::once("Presets")
-            .chain(PRESETS.iter().map(|p| p.0))
-            .collect();
-        ui.fill_combo(VOLUME_PRESET, &presets, 0);
+        ui.label(VOLUME_PREVIEW, "")?;
+        let units: Vec<_> = SIZE_UNITS.iter().map(|&(label, _)| label).collect();
+        ui.fill_combo(VOLUME_UNIT, &units, 2);
         ui.label(MEMORY_LABEL, "Planning &budget (MiB)")?;
         ui.edit(MEMORY, false)?;
         ui.set(MEMORY, "256");
         ui.label(WORKERS_LABEL, "Maximum worker count (0 = Auto)")?;
         ui.edit(WORKERS, false)?;
         ui.set(WORKERS, "0");
+        ui.label(DICTIONARY_LABEL, "Dictionary size (MiB; 0 = Auto)")?;
+        ui.edit(DICTIONARY, false)?;
+        ui.set(DICTIONARY, "0");
         ui.label(TARGET_LABEL, "Desired &total ZIP size")?;
         let target = ui.edit(TARGET, false)?;
         SendMessageW(target, EM_SETLIMITTEXT, 64, 0);
         ui.combo(TARGET_UNIT)?;
-        ui.fill_combo(TARGET_UNIT, VOLUME_UNITS, 5);
+        ui.fill_combo(TARGET_UNIT, &units, 6);
         ui.button(TARGET_ESTIMATE, "Estimate and select profile")?;
         ui.child(
             INPUT_LIST,
@@ -338,11 +246,7 @@ impl Dialog {
         SendMessageW(comment, EM_SETLIMITTEXT, u16::MAX as usize, 0);
         ui.button(CANCEL, "Cancel")?;
         ui.button(COMPRESS, "&Compress")?;
-        ui.fill_combo(
-            FORMAT,
-            &FORMATS.iter().map(|f| f.label).collect::<Vec<_>>(),
-            self.format.get(),
-        );
+        self.filter_formats();
         ui.fill_combo(PROFILE, PROFILE_LABELS, 0);
         self.refresh_sources();
         self.refresh_format();
@@ -369,12 +273,13 @@ impl Dialog {
         let label_y = tab_y + 30 + 6;
         let output_y = label_y + line + 3;
         let sources_y = output_y + input_h + 6;
-        let section_y = sources_y + input_h + 12;
+        let section_y = sources_y + input_h + 8;
         let first_row = section_y + line + 6;
-        let panel_y = first_row + row_h * 3 + 6;
+        let volume_label_y = first_row + row_h * 3 + 2;
+        let panel_y = volume_label_y + row_h + line + 4;
         let panel_h = 2 * line + 12;
-        let buttons_y = panel_y + panel_h + 10;
-        let height = buttons_y + input_h + PAD;
+        let buttons_y = panel_y + panel_h + 8;
+        let height = buttons_y + input_h + PAD - 4;
         self.size.set((width, height));
         self.section_y.set(section_y);
         self.column_x.set(x2);
@@ -424,8 +329,17 @@ impl Dialog {
         {
             let y = first_row + i as i32 * row_h;
             ui.place(label, LogRect::new(PAD, y, left_width, line));
-            ui.place_combo(combo, PAD, y + line + 2, left_width, input_h);
+            let combo_width = if combo == FORMAT {
+                left_width + right_width + column_gap - 150 - GAP
+            } else {
+                left_width
+            };
+            ui.place_combo(combo, PAD, y + line + 2, combo_width, input_h);
         }
+        ui.place_edit(
+            FORMAT_SEARCH,
+            LogRect::new(width - PAD - 150, first_row + line + 2, 150, input_h),
+        );
         let right_width = width - PAD - x2;
         let check_h = line.max(24);
         for (row, id) in [VERIFY, OPEN_FOLDER, SOLID].into_iter().enumerate() {
@@ -433,16 +347,12 @@ impl Dialog {
                 id,
                 LogRect::new(
                     x2,
-                    first_row + row as i32 * (check_h + 4),
+                    first_row + row_h + row as i32 * (check_h + 4),
                     right_width,
                     check_h,
                 ),
             );
         }
-        ui.place(
-            SPLIT,
-            LogRect::new(x2, first_row + 3 * (check_h + 4), right_width, check_h),
-        );
         let last_y = first_row + 2 * row_h;
         let level_w = ui.measure("Level", false).0.max(26) + 34;
         let method_w = if self.custom_level() {
@@ -456,29 +366,16 @@ impl Dialog {
         ui.place(LEVEL_LABEL, LogRect::new(level_x, last_y, level_w, line));
         ui.place_combo(LEVEL, level_x, last_y + line + 2, level_w, input_h);
 
-        let units = (ui.measure("Bytes", false).0 + 36).max(65);
-        let presets = ui.measure("Presets", false).0 + 44;
-        let size_w = right_width - units - presets - 2 * GAP;
-        let units_x = x2 + size_w + GAP;
-        let volume_y = last_y + line + 2;
-        ui.place_edit(VOLUME_SIZE, LogRect::new(x2, volume_y, size_w, input_h));
+        let units = (inner - GAP) / 4;
+        let size_w = inner - GAP - units;
+        let units_x = PAD + size_w + GAP;
+        let volume_y = volume_label_y + line + 2;
+        ui.place_edit(VOLUME_SIZE, LogRect::new(PAD, volume_y, size_w, input_h));
         ui.place_combo(VOLUME_UNIT, units_x, volume_y, units, input_h);
-        ui.place_combo(
-            VOLUME_PRESET,
-            units_x + units + GAP,
-            volume_y,
-            presets,
-            input_h,
-        );
-        SendMessageW(
-            ui.item(VOLUME_PRESET),
-            CB_SETDROPPEDWIDTH,
-            ui.px(ui.measure("FAT32 safe (4095 MiB)", false).0 + 40) as usize,
-            0,
-        );
+        ui.place(VOLUME_LABEL, LogRect::new(PAD, volume_label_y, inner, line));
         ui.place(
-            VOLUME_LABEL,
-            LogRect::new(x2, volume_y - line, right_width, line),
+            VOLUME_PREVIEW,
+            LogRect::new(PAD, volume_y + input_h + 4, inner, line),
         );
         ui.place(MEMORY_LABEL, LogRect::new(PAD, first_row, left_width, line));
         ui.place_edit(
@@ -494,6 +391,11 @@ impl Dialog {
             LogRect::new(x2, first_row + line + 4, 136, input_h),
         );
         let target_y = first_row + row_h + 8;
+        ui.place(DICTIONARY_LABEL, LogRect::new(PAD, target_y, inner, line));
+        ui.place_edit(
+            DICTIONARY,
+            LogRect::new(PAD, target_y + line + 4, 136, input_h),
+        );
         ui.place(TARGET_LABEL, LogRect::new(PAD, target_y, left_width, line));
         ui.place_edit(TARGET, LogRect::new(PAD, target_y + line + 4, 100, input_h));
         ui.place_combo(
@@ -535,12 +437,17 @@ impl Dialog {
                 );
             }
         }
-        if self.page() == Page::Security {
+        let page = self.page();
+        if matches!(page, Page::General | Page::Security) {
             let password_w = (ui.measure("Change password…", false).0 + 26).min(inner);
-            ui.place(
-                PASSWORD,
-                LogRect::new(PAD, first_row + 76, password_w, input_h),
-            );
+            let password_y = if page == Page::General {
+                buttons_y
+            } else {
+                first_row + 76
+            };
+            ui.place(PASSWORD, LogRect::new(PAD, password_y, password_w, input_h));
+        }
+        if page == Page::Security {
             ui.place(
                 ENCRYPT_NAMES,
                 LogRect::new(PAD, first_row + 76 + input_h + 8, inner, check_h),
@@ -599,25 +506,29 @@ impl Dialog {
                     self.ui.text(
                         dc,
                         area(170),
-                        "Use 7z volumes when each part must stay under a fixed limit.",
+                        "Set a volume size on General to cap individual ZIP parts.",
                         false,
                         true,
                     );
                 } else {
                     self.ui.text(
                         dc,
-                        area(90),
+                        area(155),
                         "The budget guides codec planning. Actual memory use can differ.",
                         false,
                         true,
                     );
                     self.ui.text(
                         dc,
-                        area(111),
+                        area(176),
                         "Eco limits planning to 128 MiB and one worker.",
                         false,
                         true,
                     );
+                    if !self.format().format.threads() {
+                        self.ui
+                            .text(dc, area(197), "This encoder uses one worker.", false, true);
+                    }
                 }
             }
             Page::Options => {
@@ -681,7 +592,7 @@ impl Dialog {
                     self.ui.text(
                         dc,
                         area(29),
-                        "Select ZIP or 7z on General to set a password.",
+                        "Select ZIP, RAR or 7z on General to set a password.",
                         false,
                         true,
                     );
@@ -706,33 +617,37 @@ impl Dialog {
             dc,
             LogRect::new(PAD, panel_y, width - 2 * PAD, 2 * line + 12),
         );
-        let opts = Options::default();
-        let eco = job::MODES[self.ui.selected(PROFILE)] == "eco";
-        let requested = self.number(MEMORY, 64, 8192).unwrap_or(opts.memory_mb);
-        let budget = if eco { requested.min(128) } else { requested };
-        let workers = self.number(WORKERS, 0, 32).unwrap_or(0);
-        let threads = if eco
-            || self.format().stream
-            || self.format().method == "store"
-            || (self.format().suffix == "zip" && self.password.borrow().is_some())
-        {
-            "1 worker".into()
-        } else if workers == 0 {
-            "Automatic workers".into()
+        let status_y = if self.page() == Page::General {
+            panel_y + (line + 12) / 2
         } else {
-            format!("Up to {workers} workers")
+            let opts = Options::default();
+            let eco = job::MODES[self.ui.selected(PROFILE)] == "eco";
+            let requested = self.number(MEMORY, 64, 8192).unwrap_or(opts.memory_mb);
+            let budget = if eco { requested.min(128) } else { requested };
+            let workers = self.number(WORKERS, 0, 32).unwrap_or(0);
+            let threads = if eco
+                || !self.format().format.threads()
+                || (self.format().suffix == "zip" && self.password.borrow().is_some())
+            {
+                "1 worker".into()
+            } else if workers == 0 {
+                "Automatic workers".into()
+            } else {
+                format!("Up to {workers} workers")
+            };
+            self.ui.text(
+                dc,
+                LogRect::new(PAD + 10, panel_y + 5, width - 2 * (PAD + 10), line),
+                &format!("Resources   ·   {budget} MiB planning budget   ·   {threads}"),
+                true,
+                false,
+            );
+            panel_y + line + 6
         };
-        self.ui.text(
-            dc,
-            LogRect::new(PAD + 10, panel_y + 5, width - 2 * (PAD + 10), line),
-            &format!("Resources   ·   {budget} MiB planning budget   ·   {threads}"),
-            true,
-            false,
-        );
         let status = self.status.borrow();
         self.ui.status(
             dc,
-            LogRect::new(PAD + 10, panel_y + line + 6, width - 2 * (PAD + 10), line),
+            LogRect::new(PAD + 10, status_y, width - 2 * (PAD + 10), line),
             &status.0,
             status.1,
         );
@@ -744,7 +659,7 @@ impl Dialog {
     }
 
     fn password_supported(&self) -> bool {
-        matches!(self.format().suffix, "zip" | "7z" | "rar")
+        self.format().format.encryption()
     }
 
     unsafe fn page(&self) -> Page {
@@ -773,6 +688,7 @@ impl Dialog {
         for id in [
             FORMAT_LABEL,
             FORMAT,
+            FORMAT_SEARCH,
             PROFILE_LABEL,
             PROFILE,
             METHOD_LABEL,
@@ -787,20 +703,24 @@ impl Dialog {
         ui.visible(SOLID, (seven || rar) && (general || options));
         ui.visible(
             PASSWORD,
-            self.password_supported() && page == Page::Security,
+            self.password_supported() && (general || page == Page::Security),
         );
         ui.visible(ENCRYPT_NAMES, (seven || rar) && page == Page::Security);
         ui.enabled(
             ENCRYPT_NAMES,
             (seven || rar) && self.password.borrow().is_some(),
         );
-        ui.visible(SPLIT, general && (seven || zip));
         self.refresh_volumes();
         for (id, visible) in [
             (MEMORY_LABEL, advanced),
             (MEMORY, advanced),
             (WORKERS_LABEL, advanced),
             (WORKERS, advanced),
+            (
+                DICTIONARY_LABEL,
+                advanced && self.format().format.dictionary(),
+            ),
+            (DICTIONARY, advanced && self.format().format.dictionary()),
             (INPUT_LIST, files),
             (REMOVE_INPUT, files),
             (COMMENT_LABEL, zip && page == Page::Comment),
@@ -812,6 +732,10 @@ impl Dialog {
         ] {
             ui.visible(id, visible);
         }
+        ui.enabled(
+            WORKERS,
+            self.format().format.threads() && !(zip && self.password.borrow().is_some()),
+        );
         if self.size.get().0 != 0 {
             let mut position = RECT::default();
             GetWindowRect(ui.hwnd, &mut position);
@@ -843,12 +767,17 @@ impl Dialog {
             0,
         );
         self.ui.enabled(REMOVE_INPUT, false);
-        if get_text(self.ui.item(OUTPUT)).is_empty()
-            && let Some(first) = paths.first()
-        {
-            let format = self.format();
-            let output = suggested_output(first, paths.len(), format);
-            self.ui.set(OUTPUT, output);
+        if let Some(first) = paths.first() {
+            let suggested = suggested_name(first, paths.len(), self.format());
+            if self.destination.borrow().is_none() {
+                // Use the previous path construction even for roots/relative folders.
+                let original = first.with_file_name(&suggested);
+                self.destination
+                    .replace(original.parent().map(Path::to_owned));
+            }
+            if get_text(self.ui.item(OUTPUT)).is_empty() {
+                self.ui.set(OUTPUT, suggested);
+            }
         }
         self.ui.enabled(
             COMPRESS,
@@ -864,13 +793,19 @@ impl Dialog {
                 .fill_combo(METHOD, &["Auto (adaptive)", "Deflate", "Store"], 0),
             _ => self.ui.fill_combo(METHOD, &[format.codec], 0),
         }
-        let levels: Vec<String> = (1..=format.max_level).map(|n| n.to_string()).collect();
+        let levels: Vec<String> = (self.min_level()..=format.max_level)
+            .map(|n| n.to_string())
+            .collect();
         let labels: Vec<&str> = levels.iter().map(String::as_str).collect();
         self.ui.fill_combo(
             LEVEL,
             &labels,
-            (if format.suffix == "tar.zst" { 3 } else { 6 } - 1)
-                .min(format.max_level.saturating_sub(1)),
+            (if format.max_level == 19 || format.suffix == "rar" {
+                3
+            } else {
+                6
+            } - self.min_level())
+            .min(format.max_level.saturating_sub(1)),
         );
         self.ui.enabled(METHOD, format.suffix == "zip");
         self.refresh_profile();
@@ -879,6 +814,10 @@ impl Dialog {
     unsafe fn adjustable(&self) -> bool {
         self.format().max_level > 0
             && !(self.format().suffix == "zip" && self.ui.selected(METHOD) == 2)
+    }
+
+    fn min_level(&self) -> usize {
+        usize::from(!matches!(self.format().suffix, "rar" | "gz" | "tar.gz"))
     }
 
     unsafe fn custom_level(&self) -> bool {
@@ -892,43 +831,113 @@ impl Dialog {
         InvalidateRect(self.ui.hwnd, null(), 1);
     }
 
-    unsafe fn splitting(&self) -> bool {
-        matches!(self.format().suffix, "7z" | "zip") && self.ui.checked(SPLIT)
+    unsafe fn filter_formats(&self) {
+        let query = get_text(self.ui.item(FORMAT_SEARCH))
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        let mut matches = self.format_matches.borrow_mut();
+        matches.clear();
+        let mut labels = Vec::new();
+        let mut selection = None;
+        for (i, format) in FORMATS.iter().enumerate() {
+            let label = format!("{} · {}", format.label, format.category);
+            if label.to_ascii_lowercase().contains(query.trim())
+                || format.suffix.contains(query.trim())
+            {
+                if i == self.format.get() {
+                    selection = Some(labels.len());
+                }
+                matches.push(i);
+                labels.push(label);
+            }
+        }
+        let selected = selection.unwrap_or_else(|| {
+            matches.insert(0, self.format.get());
+            let current = self.format();
+            labels.insert(0, format!("{} · current selection", current.label));
+            0
+        });
+        self.ui.fill_combo(
+            FORMAT,
+            &labels.iter().map(String::as_str).collect::<Vec<_>>(),
+            selected,
+        );
+    }
+
+    unsafe fn change_format(&self, index: usize) {
+        self.format.set(index);
+        let current = get_text(self.ui.item(OUTPUT));
+        if let Some(name) = archive_basename(&current) {
+            self.ui
+                .set(OUTPUT, output_with_suffix(name, self.format().suffix));
+        }
+        self.refresh_format();
     }
 
     unsafe fn refresh_volumes(&self) {
-        for id in [VOLUME_LABEL, VOLUME_SIZE, VOLUME_UNIT, VOLUME_PRESET] {
-            self.ui
-                .visible(id, self.page() == Page::General && self.splitting());
+        let supported = self.format().format.volume_min().is_some();
+        for id in [VOLUME_LABEL, VOLUME_SIZE, VOLUME_UNIT, VOLUME_PREVIEW] {
+            self.ui.visible(id, self.page() == Page::General);
         }
+        for id in [VOLUME_SIZE, VOLUME_UNIT] {
+            self.ui
+                .enabled(id, supported && self.running.borrow().is_none());
+        }
+        let message = if supported {
+            match self.volume_size() {
+                Ok(Some(size)) => {
+                    let unit = SIZE_UNITS[self.ui.selected(VOLUME_UNIT)].0;
+                    let input = get_text(self.ui.item(VOLUME_SIZE));
+                    let bytes = size.to_string();
+                    let mut grouped = String::new();
+                    for (i, digit) in bytes.chars().enumerate() {
+                        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
+                            grouped.push(',');
+                        }
+                        grouped.push(digit);
+                    }
+                    format!(
+                        "Maximum volume size: {} {unit} · {grouped} bytes",
+                        input.to_string_lossy().trim()
+                    )
+                }
+                Ok(None) => {
+                    "Leave empty for a single archive. GB is decimal; GiB is binary.".into()
+                }
+                Err(err) => err.to_string(),
+            }
+        } else {
+            "Volume splitting is available for ZIP, RAR and 7z.".into()
+        };
+        self.ui.set(VOLUME_PREVIEW, message);
     }
 
-    unsafe fn volume_size(&self) -> Option<NonZeroU64> {
+    unsafe fn volume_size(&self) -> Result<Option<NonZeroU64>, String> {
+        if self.format().format.volume_min().is_none() {
+            return Ok(None);
+        }
         let input = get_text(self.ui.item(VOLUME_SIZE));
         let unit = self.ui.selected(VOLUME_UNIT);
-        parse_size(
-            &input.to_string_lossy(),
-            &self.decimal,
-            VOLUME_MULTIPLIERS[unit],
-        )
+        let size = parse_size(&input.to_string_lossy(), &self.decimal, SIZE_UNITS[unit].1)
+            .map_err(|err| err.to_string())?;
+        if let Some(bytes) = size {
+            self.format()
+                .format
+                .validate_volume(bytes)
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(size)
     }
 
     unsafe fn set_ready_status(&self) {
-        if self.splitting() {
-            if self.volume_size().is_some() {
-                let message = if self.format().suffix == "zip" {
-                    "ZIP parts use .zip.001, .zip.002 and so on."
-                } else {
-                    "7z volumes start at .7z.001. Keep all parts together."
-                };
-                self.status(message, false);
-            } else {
-                self.status("Enter a volume size of at least one byte.", true);
-            }
-            return;
-        }
         let message = if self.format().stream {
-            "Single-file stream. Use an archive format for files and folders."
+            "Single-file stream. Use a TAR-based format for multiple files or folders."
+        } else if matches!(self.volume_size(), Ok(Some(_))) {
+            match self.format().suffix {
+                "zip" => "Keep the .z01, .z02, … parts together and open the final .zip.",
+                "rar" => "RAR volumes start at .part1.rar. Keep all parts together.",
+                _ => "7z volumes start at .7z.001. Keep all parts together.",
+            }
         } else {
             "Creates a new archive. Existing archives are never overwritten."
         };
@@ -965,20 +974,40 @@ impl Dialog {
     }
 
     unsafe fn browse(&self) {
-        let current = PathBuf::from(get_text(self.ui.item(OUTPUT)));
+        let current = get_text(self.ui.item(OUTPUT));
         let suffix = self.format().suffix;
         let mut dialog =
             picker(self.ui.hwnd, "Save archive as").add_filter(self.format().label, &[suffix]);
-        if let Some(name) = current.file_name() {
+        if let Some(name) = archive_basename(&current) {
             dialog = dialog.set_file_name(name.to_string_lossy());
         }
-        if let Some(parent) = current.parent().filter(|p| p.is_dir()) {
+        if let Some(parent) = self.destination.borrow().as_deref().filter(|p| p.is_dir()) {
             dialog = dialog.set_directory(parent);
         }
         if let Some(path) = dialog.save_file() {
-            self.ui.set(OUTPUT, output_with_suffix(&path, suffix));
+            self.set_output(&output_with_suffix(&path, suffix));
             self.set_ready_status();
         }
+    }
+
+    /// The name edit never contains the selected destination folder.
+    unsafe fn set_output(&self, path: &Path) {
+        if let Some(name) = path.file_name() {
+            self.destination.replace(path.parent().map(Path::to_owned));
+            self.ui.set(OUTPUT, name);
+        }
+    }
+
+    unsafe fn output_path(&self) -> Result<PathBuf, &'static str> {
+        let raw = get_text(self.ui.item(OUTPUT));
+        let name =
+            archive_basename(&raw).ok_or("Enter a filename. Use Browse to choose a folder.")?;
+        let path = self
+            .destination
+            .borrow()
+            .as_ref()
+            .map_or_else(|| name.to_owned(), |parent| parent.join(name));
+        Ok(output_with_suffix(&path, self.format().suffix))
     }
 
     unsafe fn begin(&self) {
@@ -986,15 +1015,14 @@ impl Dialog {
             return;
         }
         let format = self.format();
-        let volume_bytes = if self.splitting() {
-            let Some(size) = self.volume_size() else {
-                self.status("Enter a valid volume size that fits in bytes.", true);
+        let volume_bytes = match self.volume_size() {
+            Ok(volume_bytes) => volume_bytes,
+            Err(error) => {
+                self.show_page(Page::General);
+                self.status(error.to_string(), true);
                 self.ui.focus(VOLUME_SIZE);
                 return;
-            };
-            Some(size)
-        } else {
-            None
+            }
         };
         let inputs = self.inputs.borrow().clone();
         if inputs.is_empty() {
@@ -1004,20 +1032,20 @@ impl Dialog {
         }
         if format.stream && !(inputs.len() == 1 && inputs[0].is_file()) {
             self.status(
-                "Choose one file, or select ZIP, 7z, TAR or TAR + Zstandard.",
+                "Choose one file, or select a TAR-based format for multiple inputs.",
                 true,
             );
             self.ui.focus(FORMAT);
             return;
         }
-        let raw = get_text(self.ui.item(OUTPUT));
-        let entered = Path::new(&raw);
-        if entered.file_name().is_none() || raw.to_string_lossy().trim().is_empty() {
-            self.status("Enter an archive filename.", true);
-            self.ui.focus(OUTPUT);
-            return;
-        }
-        let output = output_with_suffix(entered, format.suffix);
+        let output = match self.output_path() {
+            Ok(path) => path,
+            Err(message) => {
+                self.status(message, true);
+                self.ui.focus(OUTPUT);
+                return;
+            }
+        };
         let output = match std::path::absolute(output) {
             Ok(path) => path,
             Err(err) => {
@@ -1030,7 +1058,7 @@ impl Dialog {
             self.ui.focus(OUTPUT);
             return;
         }
-        self.ui.set(OUTPUT, &output);
+        self.set_output(&output);
         let method = if format.suffix == "zip" {
             ["auto", "deflate", "store"][self.ui.selected(METHOD)]
         } else {
@@ -1043,12 +1071,30 @@ impl Dialog {
             self.status("Enter a budget from 64 to 8192 MiB.", true);
             return;
         };
-        let Some(threads) = self.number(WORKERS, 0, 32) else {
+        let threads = if self.format().format.threads() {
+            self.number(WORKERS, 0, 32)
+        } else {
+            Some(0)
+        };
+        let Some(threads) = threads else {
             self.show_page(Page::Advanced);
             self.ui.focus(WORKERS);
             self.status("Enter 0 for Auto or a worker count from 1 to 32.", true);
             return;
         };
+        let mut dictionary_mib = None;
+        if format.format.dictionary() {
+            match self.number(DICTIONARY, 0, 256) {
+                Some(0) => {}
+                Some(value) if value.is_power_of_two() => dictionary_mib = Some(value as u32),
+                _ => {
+                    self.show_page(Page::Advanced);
+                    self.ui.focus(DICTIONARY);
+                    self.status("Use 0 for Auto or a power of two from 1 to 256 MiB.", true);
+                    return;
+                }
+            }
+        }
         let comment = if format.suffix == "zip" {
             let text = get_text(self.ui.item(COMMENT))
                 .to_string_lossy()
@@ -1068,7 +1114,8 @@ impl Dialog {
             level: (profile == PROFILE_LABELS.len() - 1
                 && method != "store"
                 && format.max_level > 0)
-                .then(|| self.ui.selected(LEVEL) as u32 + 1),
+                .then(|| (self.ui.selected(LEVEL) + self.min_level()) as u32),
+            dictionary_mib,
             method: method.into(),
             solid: matches!(format.suffix, "7z" | "rar") && self.ui.checked(SOLID),
             password: if self.password_supported() {
@@ -1098,8 +1145,8 @@ impl Dialog {
 
     unsafe fn estimate(&self) {
         let raw = get_text(self.ui.item(TARGET));
-        let multiplier = VOLUME_MULTIPLIERS[self.ui.selected(TARGET_UNIT)];
-        let Some(bytes) = parse_size(&raw.to_string_lossy(), &self.decimal, multiplier) else {
+        let multiplier = SIZE_UNITS[self.ui.selected(TARGET_UNIT)].1;
+        let Ok(Some(bytes)) = parse_size(&raw.to_string_lossy(), &self.decimal, multiplier) else {
             self.status("Enter a valid desired ZIP size.", true);
             self.ui.focus(TARGET);
             return;
@@ -1110,11 +1157,19 @@ impl Dialog {
             self.ui.focus(FILES);
             return;
         }
-        let output = PathBuf::from(get_text(self.ui.item(OUTPUT)));
+        let output = match self.output_path() {
+            Ok(path) => path,
+            Err(message) => {
+                self.show_page(Page::General);
+                self.status(message, true);
+                self.ui.focus(OUTPUT);
+                return;
+            }
+        };
         let request = Request {
             work: Work::EstimateZip(bytes),
             inputs,
-            output: output_with_suffix(&output, "zip"),
+            output,
             options: Options {
                 password: self.password.borrow().clone(),
                 ..Options::default()
@@ -1176,7 +1231,6 @@ impl Dialog {
             );
             match outcome {
                 Outcome::Finished(Ok(_)) => {
-                    self.succeeded.set(true);
                     if self.ui.checked(OPEN_FOLDER)
                         && !cancelled
                         && let Some(parent) = dest.parent()
@@ -1227,6 +1281,7 @@ impl Dialog {
             }
             self.ui.enabled(METHOD, self.format().suffix == "zip");
             self.ui.enabled(PROFILE, self.adjustable());
+            self.show_page(self.page());
             self.ui.enabled(CANCEL, true);
             self.ui.focus(OUTPUT);
         } else if !cancelled && progress.total != 0 {
@@ -1264,25 +1319,19 @@ impl Dialog {
         if notification == CBN_SELCHANGE {
             match id {
                 FORMAT => {
-                    self.format.set(self.ui.selected(FORMAT));
-                    let current = PathBuf::from(get_text(self.ui.item(OUTPUT)));
-                    if current.file_name().is_some() {
-                        self.ui
-                            .set(OUTPUT, output_with_suffix(&current, self.format().suffix));
+                    let index = self
+                        .format_matches
+                        .borrow()
+                        .get(self.ui.selected(FORMAT))
+                        .copied();
+                    if let Some(index) = index {
+                        self.change_format(index);
                     }
-                    self.refresh_format();
                 }
                 METHOD | PROFILE => self.refresh_profile(),
-                VOLUME_UNIT => self.set_ready_status(),
-                VOLUME_PRESET => {
-                    let index = self.ui.selected(VOLUME_PRESET);
-                    if let Some((_, size, unit)) = index.checked_sub(1).and_then(|i| PRESETS.get(i))
-                    {
-                        self.ui.set(VOLUME_SIZE, size.replace('.', &self.decimal));
-                        SendMessageW(self.ui.item(VOLUME_UNIT), CB_SETCURSEL, *unit, 0);
-                        SendMessageW(self.ui.item(VOLUME_PRESET), CB_SETCURSEL, 0, 0);
-                        self.set_ready_status();
-                    }
+                VOLUME_UNIT => {
+                    self.refresh_volumes();
+                    self.set_ready_status();
                 }
                 INPUT_LIST => {
                     self.ui.enabled(
@@ -1292,7 +1341,10 @@ impl Dialog {
                 }
                 _ => {}
             }
-        } else if id == VOLUME_SIZE && notification == EN_CHANGE && self.splitting() {
+        } else if id == FORMAT_SEARCH && notification == EN_CHANGE {
+            self.filter_formats();
+        } else if id == VOLUME_SIZE && notification == EN_CHANGE {
+            self.refresh_volumes();
             self.set_ready_status();
         } else if matches!(id, MEMORY | WORKERS) && notification == EN_CHANGE {
             InvalidateRect(self.ui.hwnd, null(), 1);
@@ -1310,20 +1362,16 @@ impl Dialog {
                         self.refresh_sources();
                     }
                 }
-                SPLIT => {
-                    self.refresh_volumes();
-                    self.set_ready_status();
-                }
                 TARGET_ESTIMATE => self.estimate(),
-                PASSWORD => {
+                PASSWORD if self.password_supported() => {
                     let existing = self.password.borrow().is_some();
                     if let Some(password) =
-                        create_password::run(self.ui.hwnd, existing, self.format().suffix == "7z")
+                        create_password::run(self.ui.hwnd, existing, self.format().format.solid())
                     {
                         let enabled = password.is_some();
                         self.password.replace(password);
                         self.ui
-                            .enabled(ENCRYPT_NAMES, enabled && self.format().suffix == "7z");
+                            .enabled(ENCRYPT_NAMES, enabled && self.format().format.solid());
                         self.ui.set(
                             PASSWORD,
                             if enabled {
@@ -1358,37 +1406,6 @@ fn decimal_separator() -> String {
     }
 }
 
-fn parse_size(input: &str, decimal: &str, multiplier: u64) -> Option<NonZeroU64> {
-    let input = input.trim();
-    let (whole, fraction) = input
-        .split_once(decimal)
-        .or_else(|| input.split_once('.'))
-        .unwrap_or((input, ""));
-    if (whole.is_empty() && fraction.is_empty())
-        || !whole
-            .bytes()
-            .chain(fraction.bytes())
-            .all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let whole: u64 = if whole.is_empty() {
-        0
-    } else {
-        whole.parse().ok()?
-    };
-    // Work from the least significant digit; truncation rounds down to a
-    // whole byte without ever using floating point or exceeding the limit.
-    let fractional_bytes = fraction.bytes().rev().fold(0u128, |carry, digit| {
-        (carry + u128::from(digit - b'0') * u128::from(multiplier)) / 10
-    }) as u64;
-    NonZeroU64::new(
-        whole
-            .checked_mul(multiplier)?
-            .checked_add(fractional_bytes)?,
-    )
-}
-
 fn output_with_suffix(path: &Path, wanted: &str) -> PathBuf {
     let Some(file) = path.file_name() else {
         return path.to_owned();
@@ -1410,7 +1427,12 @@ fn output_with_suffix(path: &Path, wanted: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
-fn suggested_output(first: &Path, count: usize, format: Format) -> PathBuf {
+fn archive_basename(text: &OsStr) -> Option<&Path> {
+    let path = Path::new(text);
+    (path.file_name() == Some(text) && !text.to_string_lossy().trim().is_empty()).then_some(path)
+}
+
+fn suggested_name(first: &Path, count: usize, format: Format) -> std::ffi::OsString {
     let mut name = if count == 1 {
         // Keep the original file extension, especially for single-file streams.
         first
@@ -1422,7 +1444,7 @@ fn suggested_output(first: &Path, count: usize, format: Format) -> PathBuf {
     };
     name.push(".");
     name.push(format.suffix);
-    first.with_file_name(name)
+    name
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -1466,7 +1488,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
-pub fn run(owner: HWND, paths: Vec<PathBuf>, format: &str, quick: bool) -> bool {
+pub fn run(owner: HWND, paths: Vec<PathBuf>, format: &str) -> bool {
     unsafe {
         let result = (|| {
             let dialog = Dialog::new(owner, paths, format)?;
@@ -1482,12 +1504,8 @@ pub fn run(owner: HWND, paths: Vec<PathBuf>, format: &str, quick: bool) -> bool 
                 SendMessageW(output, EM_SETSEL, end as usize, end as isize);
                 SendMessageW(output, EM_SCROLLCARET, 0, 0);
             }
-            if quick {
-                // Shell quick actions use the suggested destination and Smart profile.
-                PostMessageW(dialog.ui.hwnd, WM_COMMAND, COMPRESS as usize, 0);
-            }
             dialog.ui.run();
-            Ok::<bool, String>(!quick || dialog.succeeded.get())
+            Ok::<bool, String>(true)
         })();
         result.unwrap_or_else(|err| {
             error(owner, &err);
@@ -1502,32 +1520,142 @@ mod tests {
     use std::ptr::null_mut;
 
     #[test]
+    fn explorer_presets_keep_name_editable_and_password_optional() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+
+        // A hidden dialog is enough to inspect control state. No source file,
+        // archive, or password is needed to open or cancel the dialog.
+        let input = PathBuf::from(r"C:\Rove UI test\sample.txt");
+        for format in ["zip", "7z"] {
+            unsafe {
+                let dialog = Dialog::new(null_mut(), vec![input.clone()], format).unwrap();
+                assert!(dialog.page() == Page::General);
+                assert_eq!(dialog.format().suffix, format);
+                let output = dialog.ui.item(OUTPUT);
+                assert_eq!(get_text(output), format!("sample.txt.{format}").as_str());
+                assert_eq!(
+                    dialog.output_path().unwrap(),
+                    input.with_file_name(format!("sample.txt.{format}"))
+                );
+                assert_eq!(GetWindowLongW(output, GWL_STYLE) & ES_READONLY, 0);
+                let password_button = dialog.ui.item(PASSWORD);
+                assert_ne!(
+                    GetWindowLongW(password_button, GWL_STYLE) as u32 & WS_VISIBLE,
+                    0
+                );
+                assert_ne!(IsWindowEnabled(password_button), 0);
+                dialog.ui.set(OUTPUT, "my backup");
+                assert_eq!(
+                    dialog.output_path().unwrap(),
+                    input.with_file_name(format!("my backup.{format}"))
+                );
+                let picked =
+                    Path::new(r"C:\Rove UI test\Another folder").join(format!("résumé.{format}"));
+                dialog.set_output(&picked);
+                assert_eq!(dialog.output_path().unwrap(), picked);
+                assert_eq!(get_text(output), format!("résumé.{format}").as_str());
+                dialog.show_page(Page::Security);
+                assert_ne!(
+                    GetWindowLongW(password_button, GWL_STYLE) as u32 & WS_VISIBLE,
+                    0
+                );
+                let other = if format == "zip" { "7z" } else { "zip" };
+                dialog.change_format(FORMATS.iter().position(|f| f.suffix == other).unwrap());
+                assert_eq!(get_text(output), format!("résumé.{other}").as_str());
+                assert_eq!(dialog.output_path().unwrap(), picked.with_extension(other));
+                dialog.ui.set(OUTPUT, r"..\other folder\rejected.zip");
+                assert!(dialog.output_path().is_err());
+                assert!(dialog.password.borrow().is_none());
+                assert!(dialog.running.borrow().is_none());
+                dialog.close();
+                assert_eq!(IsWindow(dialog.ui.hwnd), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn name_entered_before_input_uses_the_first_input_folder() {
+        unsafe {
+            let dialog = Dialog::new(null_mut(), Vec::new(), "zip").unwrap();
+            dialog.ui.set(OUTPUT, "my selected name");
+            let input = PathBuf::from(r"C:\Rove UI test\Selected\source.txt");
+            dialog.inputs.borrow_mut().push(input.clone());
+            dialog.refresh_sources();
+            assert_eq!(
+                dialog.output_path().unwrap(),
+                input.with_file_name("my selected name.zip")
+            );
+            assert_eq!(get_text(dialog.ui.item(OUTPUT)), "my selected name");
+            dialog.close();
+        }
+    }
+
+    #[test]
     fn locale_volume_sizes_are_exact_and_checked() {
         assert_eq!(
-            parse_size("3,9", ",", 1_000_000_000).unwrap().get(),
+            parse_size("3,9", ",", 1_000_000_000)
+                .unwrap()
+                .unwrap()
+                .get(),
             3_900_000_000
         );
         assert_eq!(
-            parse_size("3.9", ",", 1_000_000_000).unwrap().get(),
+            parse_size("3.9", ",", 1_000_000_000)
+                .unwrap()
+                .unwrap()
+                .get(),
             3_900_000_000
         );
-        assert_eq!(parse_size("0.0009765625", ".", 1024).unwrap().get(), 1);
         assert_eq!(
-            parse_size("4095", ".", 1 << 20).unwrap().get(),
+            parse_size("0.0009765625", ".", 1024)
+                .unwrap()
+                .unwrap()
+                .get(),
+            1
+        );
+        assert_eq!(
+            parse_size("4095", ".", 1 << 20).unwrap().unwrap().get(),
             (1 << 32) - (1 << 20)
         );
-        assert!(parse_size("18446744073709551616", ".", 1).is_none());
-        assert!(parse_size("18446744073709551615", ".", 1024).is_none());
-        assert!(parse_size("3,900.0", ",", 1024).is_none());
-        assert!(parse_size("0.9", ".", 1).is_none());
+        assert!(parse_size("18446744073709551616", ".", 1).is_err());
+        assert!(parse_size("18446744073709551615", ".", 1024).is_err());
+        assert!(parse_size("3,900.0", ",", 1024).is_err());
+        assert!(parse_size("0.9", ".", 1).is_err());
+        assert_eq!(
+            parse_size("28.65", ".", 1_000_000_000)
+                .unwrap()
+                .unwrap()
+                .get(),
+            28_650_000_000
+        );
+        assert_eq!(
+            parse_size("1.5", ".", 1_000_000_000_000)
+                .unwrap()
+                .unwrap()
+                .get(),
+            1_500_000_000_000
+        );
+        assert_eq!(
+            parse_size("10", ".", 1_000_000_000_000)
+                .unwrap()
+                .unwrap()
+                .get(),
+            10_000_000_000_000
+        );
+        assert!(parse_size("", ".", 1).unwrap().is_none());
     }
 
     #[test]
     fn native_child_bounds_after_dpi_changes() {
         unsafe {
             let dialog = Dialog::new(null_mut(), Vec::new(), "7z").unwrap();
-            SendMessageW(dialog.ui.item(PROFILE), CB_SETCURSEL, 5, 0);
-            SendMessageW(dialog.ui.item(SPLIT), BM_SETCHECK, BST_CHECKED as usize, 0);
+            SendMessageW(
+                dialog.ui.item(PROFILE),
+                CB_SETCURSEL,
+                PROFILE_LABELS.len() - 1,
+                0,
+            );
+            dialog.ui.set(VOLUME_SIZE, "3.9");
             dialog.refresh_profile();
             dialog.refresh_volumes();
             dialog.ui.show(OUTPUT);

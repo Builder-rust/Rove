@@ -10,7 +10,7 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-const PROFILES: &[(&str, u32)] = &[("turbo", 1), ("balanced", 6), ("maximum", 9)];
+const PROFILES: &[(&str, u32)] = &[("fastest", 1), ("normal", 6), ("maximum", 9)];
 const WINDOW: usize = 64 << 10;
 const MAX_SAMPLES: u64 = 16;
 

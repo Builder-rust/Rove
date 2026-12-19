@@ -8,7 +8,7 @@ license = "MIT"
 anyhow.workspace = true
 archive-security.workspace = true
 tempfile.workspace = true
-zip = {version="9",default-features=false,features=["deflate-flate2","aes-crypto"]}
+zip = {version="9",default-features=false,features=["deflate-flate2-zlib-rs","deflate-zopfli","deflate64","bzip2","aes-crypto"]}
 walkdir = "2"
 flate2 = "1"
 archive-formats={path="../archive-formats"}

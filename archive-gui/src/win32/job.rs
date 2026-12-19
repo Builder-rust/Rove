@@ -10,8 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const FORMATS: &[&str] = &["zip", "7z", "rar", "tar", "tar.zst", "gz", "xz", "lz4"];
-pub const MODES: &[&str] = &["smart", "turbo", "balanced", "maximum", "eco", "custom"];
+pub const MODES: &[&str] = &[
+    "smart", "fastest", "fast", "normal", "maximum", "ultra", "eco", "custom",
+];
 pub fn name(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
@@ -19,27 +20,25 @@ pub fn name(path: &Path) -> String {
         .into_owned()
 }
 pub fn extension(path: &Path) -> Option<&'static str> {
-    let n = name(path).to_ascii_lowercase();
-    if archive_core::is_first_volume(path) {
-        return Some(if n.ends_with(".zip.001") {
-            "zip.001"
-        } else {
-            "7z.001"
-        });
-    }
-    FORMATS
-        .iter()
-        .copied()
-        .find(|s| n.ends_with(&format!(".{s}")))
+    archive_core::Format::suffix(path, true).map(|(suffix, _)| suffix)
 }
 pub fn output_dir(path: &Path, quick: bool) -> Result<PathBuf, String> {
+    let archive = archive_core::archive_path(path).map_err(|err| err.to_string())?;
+    let path = archive.as_path();
     let file = name(path);
-    let suffix = extension(path).ok_or("Unsupported archive extension")?;
-    let stem = &file[..file.len() - suffix.len() - 1];
+    let stem = extension(path).map_or(file.as_str(), |suffix| {
+        &file[..file.len() - suffix.len() - 1]
+    });
+    let stem = stem
+        .rsplit_once(".part")
+        .filter(|(_, n)| {
+            extension(path) == Some("rar") && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+        })
+        .map_or(stem, |(base, _)| base);
     if stem.is_empty() || matches!(stem, "." | "..") || stem.ends_with(['.', ' ']) {
         return Err("Choose a new folder name for this archive.".into());
     }
-    Ok(path.with_file_name(if quick {
+    Ok(path.with_file_name(if quick && stem != file {
         stem.to_owned()
     } else {
         format!("{stem} extracted")

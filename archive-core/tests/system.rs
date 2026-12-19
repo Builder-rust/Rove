@@ -78,7 +78,13 @@ fn containers() -> Result<()> {
         ("7z", true),
         ("7z", false),
         ("tar", false),
+        ("tar.gz", false),
+        ("tar.bz2", false),
+        ("tar.xz", false),
         ("tar.zst", false),
+        ("tar.lz4", false),
+        ("tar.lzma", false),
+        ("cpio", false),
     ] {
         let dir = tempfile::tempdir()?;
         let d = dir.path();
@@ -109,7 +115,7 @@ fn containers() -> Result<()> {
 fn streams() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let d = dir.path();
-    for ext in ["gz", "xz", "lz4"] {
+    for ext in ["gz", "bz2", "xz", "zst", "lz4", "lzma"] {
         let src = d.join("data");
         let z = d.join(format!("data.{ext}"));
         let out = d.join(ext);
@@ -145,25 +151,37 @@ fn split_zip_round_trip() -> Result<()> {
     use std::num::NonZeroU64;
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("split.txt");
-    fs::write(&source, b"split zip data")?;
+    let original = vec![b'x'; 4096];
+    fs::write(&source, &original)?;
     let archive = dir.path().join("split.zip");
-    let options = Options::default();
+    let options = Options {
+        method: "store".into(),
+        password: Some("test pass".into()),
+        ..Options::default()
+    };
     archive_core::create_volumes(
         std::slice::from_ref(&source),
         &archive,
         &options,
         &AtomicBool::new(false),
-        NonZeroU64::new(5).unwrap(),
+        NonZeroU64::new(512).unwrap(),
         true,
         |_| {},
     )?;
-    let first = dir.path().join("split.zip.001");
+    let first = dir.path().join("split.z01");
     assert!(first.is_file());
     let out = dir.path().join("out");
     go(Extract, &first, Some(&out), &options)?;
-    assert_eq!(fs::read(out.join("split.txt"))?, b"split zip data");
-    fs::remove_file(dir.path().join("split.zip.002"))?;
-    assert!(go(Test, &first, None, &options).is_err());
+    assert_eq!(fs::read(out.join("split.txt"))?, original);
+    go(Test, &archive, None, &options)?;
+    for item in fs::read_dir(dir.path())? {
+        let item = item?;
+        if item.file_name().to_string_lossy().starts_with("split.") && item.path() != source {
+            assert!(item.metadata()?.len() <= 512);
+        }
+    }
+    fs::remove_file(dir.path().join("split.z02"))?;
+    assert!(go(Test, &archive, None, &options).is_err());
     Ok(())
 }
 
@@ -191,7 +209,7 @@ fn rar_and_numbered_zip_cancel_before_publication() -> Result<()> {
                 &output,
                 &options,
                 &cancel,
-                NonZeroU64::new(11).unwrap(),
+                NonZeroU64::new(128).unwrap(),
                 true,
                 notify,
             )

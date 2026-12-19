@@ -1,4 +1,4 @@
-//! Password confirmation for archive creation. Credentials only travel in memory.
+//! Password entry for archive creation and opening. Credentials only travel in memory.
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use std::{
@@ -18,30 +18,56 @@ use super::native_ui::{GAP, LogRect, PAD, Ui, error, get_text};
 
 const PASSWORD_LABEL: i32 = 640;
 const PASSWORD: i32 = 641;
-const CONFIRM_LABEL: i32 = 642;
-const CONFIRM: i32 = 643;
 const SHOW: i32 = 644;
 const REMOVE: i32 = 645;
 
 struct Dialog {
     ui: Ui,
     can_remove: bool,
-    confirm: bool,
+    creating: bool,
     hint: String,
     width: Cell<i32>,
-    warning_y: Cell<i32>,
-    mismatch: Cell<bool>,
     result: RefCell<Option<Option<String>>>,
 }
 
 impl Dialog {
+    unsafe fn new(
+        owner: HWND,
+        creating: bool,
+        can_remove: bool,
+        hint: String,
+    ) -> Result<Box<Self>, String> {
+        let dialog = Box::new(Self {
+            ui: Ui::new(
+                owner,
+                w!("RoveCreatePassword"),
+                if creating {
+                    "Rove  •  Set archive password"
+                } else {
+                    "Rove  •  Archive password"
+                },
+                Some(wndproc),
+                IDOK,
+            )?,
+            can_remove,
+            creating,
+            hint,
+            width: Cell::default(),
+            result: RefCell::default(),
+        });
+        SetWindowLongPtrW(
+            dialog.ui.hwnd,
+            GWLP_USERDATA,
+            &*dialog as *const Dialog as isize,
+        );
+        dialog.populate()?;
+        dialog.layout(None);
+        Ok(dialog)
+    }
+
     unsafe fn populate(&self) -> Result<(), String> {
         self.ui.label(PASSWORD_LABEL, "&Password")?;
         self.ui.edit(PASSWORD, true)?;
-        if self.confirm {
-            self.ui.label(CONFIRM_LABEL, "&Confirm password")?;
-            self.ui.edit(CONFIRM, true)?;
-        }
         self.ui.check(SHOW, "&Show password", false)?;
         if self.can_remove {
             self.ui.button(REMOVE, "&Remove password")?;
@@ -49,7 +75,7 @@ impl Dialog {
         self.ui.button(IDCANCEL, "Cancel")?;
         self.ui.button(
             IDOK,
-            if self.confirm {
+            if self.creating {
                 "Use password"
             } else {
                 "Unlock"
@@ -69,20 +95,9 @@ impl Dialog {
             .place(PASSWORD_LABEL, LogRect::new(PAD, first, inner, line));
         self.ui
             .place_edit(PASSWORD, LogRect::new(PAD, first + line + 3, inner, button));
-        let second = first + line + button + 11;
-        if self.confirm {
-            self.ui
-                .place(CONFIRM_LABEL, LogRect::new(PAD, second, inner, line));
-            self.ui
-                .place_edit(CONFIRM, LogRect::new(PAD, second + line + 3, inner, button));
-        }
-        let show = if self.confirm {
-            second + line + button + 9
-        } else {
-            second
-        };
+        let show = first + line + button + 11;
         self.ui.place(SHOW, LogRect::new(PAD, show, 140, 24));
-        let buttons = show + 24 + line + 6;
+        let buttons = show + 24 + if self.creating { 12 } else { line + 6 };
         let use_width = self.ui.measure("Use password", true).0 + 24;
         let cancel_width = self.ui.measure("Cancel", false).0 + 24;
         if self.can_remove {
@@ -104,7 +119,6 @@ impl Dialog {
             ),
         );
         self.width.set(width);
-        self.warning_y.set(show + 24);
         self.ui.resize(width, buttons + button + PAD, suggested);
     }
 
@@ -119,14 +133,6 @@ impl Dialog {
             false,
             true,
         );
-        if self.mismatch.get() {
-            self.ui.status(
-                dc,
-                LogRect::new(PAD, self.warning_y.get(), width, 18),
-                "The passwords do not match.",
-                true,
-            );
-        }
         EndPaint(self.ui.hwnd, &paint);
     }
 
@@ -143,21 +149,13 @@ impl Dialog {
                 } else {
                     '•' as usize
                 };
-                for edit in [PASSWORD, CONFIRM] {
-                    let hwnd = self.ui.item(edit);
-                    if !hwnd.is_null() {
-                        SendMessageW(hwnd, EM_SETPASSWORDCHAR, mask, 0);
-                        InvalidateRect(hwnd, null(), 1);
-                    }
-                }
+                let hwnd = self.ui.item(PASSWORD);
+                SendMessageW(hwnd, EM_SETPASSWORDCHAR, mask, 0);
+                InvalidateRect(hwnd, null(), 1);
             }
-            (PASSWORD | CONFIRM, EN_CHANGE) => {
-                let ready = GetWindowTextLengthW(self.ui.item(PASSWORD)) > 0
-                    && (!self.confirm || GetWindowTextLengthW(self.ui.item(CONFIRM)) > 0);
+            (PASSWORD, EN_CHANGE) => {
+                let ready = GetWindowTextLengthW(self.ui.item(PASSWORD)) > 0;
                 self.ui.enabled(IDOK, ready);
-                if self.mismatch.replace(false) {
-                    InvalidateRect(self.ui.hwnd, null(), 1);
-                }
             }
             (IDOK, BN_CLICKED) => {
                 let Ok(password) = get_text(self.ui.item(PASSWORD)).into_string() else {
@@ -166,16 +164,7 @@ impl Dialog {
                 if password.is_empty() {
                     return;
                 }
-                if self.confirm && get_text(self.ui.item(CONFIRM)) != password.as_str() {
-                    self.mismatch.set(true);
-                    self.ui.focus(CONFIRM);
-                    InvalidateRect(self.ui.hwnd, null(), 1);
-                    return;
-                }
                 self.ui.set(PASSWORD, "");
-                if self.confirm {
-                    self.ui.set(CONFIRM, "");
-                }
                 self.result.replace(Some(Some(password)));
                 self.ui.finish();
             }
@@ -238,36 +227,10 @@ pub fn unlock(owner: HWND, archive: &std::path::Path, incorrect: bool) -> Option
     prompt(owner, false, false, hint).flatten()
 }
 
-fn prompt(owner: HWND, confirm: bool, can_remove: bool, hint: String) -> Option<Option<String>> {
+fn prompt(owner: HWND, creating: bool, can_remove: bool, hint: String) -> Option<Option<String>> {
     unsafe {
         let result = (|| {
-            let dialog = Box::new(Dialog {
-                ui: Ui::new(
-                    owner,
-                    w!("RoveCreatePassword"),
-                    if confirm {
-                        "Rove  •  Set archive password"
-                    } else {
-                        "Rove  •  Archive password"
-                    },
-                    Some(wndproc),
-                    IDOK,
-                )?,
-                can_remove,
-                confirm,
-                hint,
-                width: Cell::default(),
-                warning_y: Cell::default(),
-                mismatch: Cell::default(),
-                result: RefCell::default(),
-            });
-            SetWindowLongPtrW(
-                dialog.ui.hwnd,
-                GWLP_USERDATA,
-                &*dialog as *const Dialog as isize,
-            );
-            dialog.populate()?;
-            dialog.layout(None);
+            let dialog = Dialog::new(owner, creating, can_remove, hint)?;
             dialog.ui.show(PASSWORD);
             dialog.ui.run();
             Ok::<_, String>(dialog.result.take())
@@ -276,5 +239,50 @@ fn prompt(owner: HWND, confirm: bool, can_remove: bool, hint: String) -> Option<
             error(owner, &err);
             None
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+
+    #[test]
+    fn create_password_one_masked_field_can_be_revealed_and_submitted() {
+        unsafe {
+            let dialog =
+                Dialog::new(std::ptr::null_mut(), true, false, "Password test".into()).unwrap();
+            let edit = dialog.ui.item(PASSWORD);
+            assert_eq!(IsWindowEnabled(dialog.ui.item(IDOK)), 0);
+            assert_ne!(SendMessageW(edit, EM_GETPASSWORDCHAR, 0, 0), 0);
+            let mut edits = 0;
+            let mut child = GetWindow(dialog.ui.hwnd, GW_CHILD);
+            while !child.is_null() {
+                let mut class = [0; 40];
+                let count = GetClassNameW(child, class.as_mut_ptr(), class.len() as i32);
+                if count > 0 && String::from_utf16_lossy(&class[..count as usize]) == "Edit" {
+                    edits += 1;
+                }
+                child = GetWindow(child, GW_HWNDNEXT);
+            }
+            assert_eq!(edits, 1);
+
+            dialog.ui.set(PASSWORD, "synthetic test password");
+            dialog.command(PASSWORD, EN_CHANGE);
+            assert_ne!(IsWindowEnabled(dialog.ui.item(IDOK)), 0);
+            let show = dialog.ui.item(SHOW);
+            SendMessageW(show, BM_SETCHECK, 1, 0);
+            dialog.command(SHOW, BN_CLICKED);
+            assert_eq!(SendMessageW(edit, EM_GETPASSWORDCHAR, 0, 0), 0);
+            SendMessageW(show, BM_SETCHECK, 0, 0);
+            dialog.command(SHOW, BN_CLICKED);
+            assert_ne!(SendMessageW(edit, EM_GETPASSWORDCHAR, 0, 0), 0);
+            dialog.command(IDOK, BN_CLICKED);
+            assert_eq!(
+                dialog.result.take(),
+                Some(Some("synthetic test password".into()))
+            );
+            assert_eq!(IsWindow(dialog.ui.hwnd), 0);
+        }
     }
 }

@@ -7,6 +7,7 @@ use std::{
     num::NonZeroIsize,
     os::windows::ffi::{OsStrExt, OsStringExt},
     ptr::{null, null_mut},
+    sync::OnceLock,
 };
 use windows_sys::{
     Win32::{
@@ -44,6 +45,9 @@ impl LogRect {
 }
 
 const STYLE: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+// MAKEINTRESOURCEW(1): the Rove icon group embedded by rove.rc.
+const ROVE_ICON: *const u16 = std::ptr::without_provenance(1);
+static ROVE_SMALL_ICON: OnceLock<usize> = OnceLock::new();
 pub const PAD: i32 = 18;
 pub const GAP: i32 = 8;
 
@@ -167,15 +171,30 @@ impl Ui {
         primary: i32,
     ) -> Result<Self, String> {
         let module = GetModuleHandleW(null());
-        let window_class = WNDCLASSW {
+        let icon = LoadIconW(module, ROVE_ICON);
+        // Keep the small icon alive for the registered classes. Avoid LR_SHARED
+        // here: a shared resource lookup can return an already cached large icon.
+        let small_icon = *ROVE_SMALL_ICON.get_or_init(|| {
+            LoadImageW(
+                module,
+                ROVE_ICON,
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                0,
+            ) as usize
+        }) as HICON;
+        let window_class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: procedure,
             hInstance: module,
-            hIcon: LoadIconW(module, std::ptr::dangling::<u16>()),
+            hIcon: icon,
+            hIconSm: small_icon,
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             lpszClassName: class,
             ..Default::default()
         };
-        if RegisterClassW(&window_class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+        if RegisterClassExW(&window_class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
             return Err(std::io::Error::last_os_error().to_string());
         }
         let mut cursor = POINT::default();

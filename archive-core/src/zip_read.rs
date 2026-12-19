@@ -74,10 +74,11 @@ fn catalog<R: Read + Seek>(job: &mut Job, zip: &ZipArchive<R>) -> Result<Vec<usi
         job.index.insert(&name)?;
         let directory = e.is_dir();
         ensure!(
-            matches!(
-                e.unix_mode().unwrap_or(0) & 0o170000,
-                0 | 0o100000 | 0o040000
-            ),
+            e.external_attributes() & 0x400 == 0
+                && matches!(
+                    e.unix_mode().unwrap_or(0) & 0o170000,
+                    0 | 0o100000 | 0o040000
+                ),
             "Special ZIP entry rejected"
         );
         ensure!(!directory || e.size() == 0, "ZIP directory contains data");
@@ -143,11 +144,7 @@ fn read_members<R: Read + Seek>(
     Ok(())
 }
 
-pub(super) fn read_numbered(
-    job: &mut Job,
-    reader: volumes::VolumeReader,
-    budget: Budget,
-) -> Result<()> {
+pub(super) fn read_numbered(job: &mut Job, reader: impl Read + Seek, budget: Budget) -> Result<()> {
     let left = std::cell::Cell::new(0);
     let mut zip = open(reader, &left, budget)?;
     let files = catalog(job, &zip)?;

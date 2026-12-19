@@ -19,9 +19,10 @@ use windows_sys::{
 
 use super::{
     create,
-    job::{Outcome, Request, Running, extension, name, size},
+    job::{Outcome, Request, Running, name, size},
     native_ui::{GAP, LogRect, PAD, Ui, error, get_text, picker, wide},
     operation::{self, Mode},
+    updates_ui::{self, Updates},
 };
 
 const OPEN: i32 = 680;
@@ -35,7 +36,10 @@ const SEARCH_LABEL: i32 = 687;
 const SEARCH: i32 = 688;
 const LIST: i32 = 689;
 const STATUS: i32 = 690;
+const UPDATES: i32 = 691;
 const TIMER: usize = 1;
+const UPDATES_LABEL: &str = "Update&s…";
+const UPDATE_AVAILABLE_LABEL: &str = "Update &available…";
 
 const ACTIONS: &[(i32, &str)] = &[
     (OPEN, "&Open…"),
@@ -80,6 +84,7 @@ struct Manager {
     view: RefCell<Contents>,
     load: RefCell<Option<(Running, PathBuf)>>,
     closing: Cell<bool>,
+    updates: Updates,
 }
 
 impl Manager {
@@ -100,6 +105,7 @@ impl Manager {
             view: RefCell::default(),
             load: RefCell::default(),
             closing: Cell::default(),
+            updates: Updates::new(),
         });
         let ui = &manager.ui;
         SetWindowLongPtrW(ui.hwnd, GWLP_USERDATA, &*manager as *const Self as isize);
@@ -112,6 +118,7 @@ impl Manager {
         for &(id, label) in ACTIONS {
             ui.button(id, label)?;
         }
+        ui.button(UPDATES, UPDATES_LABEL)?;
         ui.button(UP, "&Up")?;
         ui.label(LOCATION, "No archive open")?;
         ui.label(SEARCH_LABEL, "&Search")?;
@@ -167,6 +174,11 @@ impl Manager {
             ui.place(id, LogRect::new(x, PAD, w, 32));
             x += w + GAP;
         }
+        let updates_w = ui.measure(UPDATE_AVAILABLE_LABEL, false).0 + 22;
+        ui.place(
+            UPDATES,
+            LogRect::new((width - PAD - updates_w).max(x), PAD, updates_w, 32),
+        );
         let y = PAD + 44;
         ui.place(UP, LogRect::new(PAD, y, 50, 32));
         let search_w = 168;
@@ -226,13 +238,6 @@ impl Manager {
 
     unsafe fn load_with_password(&self, archive: PathBuf, password: Option<String>) {
         if self.load.borrow().is_some() {
-            return;
-        }
-        if extension(&archive).is_none() {
-            error(
-                self.ui.hwnd,
-                "Open a supported archive or the first .zip.001 or .7z.001 volume.",
-            );
             return;
         }
         if SetTimer(self.ui.hwnd, TIMER, 60, None) == 0 {
@@ -447,8 +452,9 @@ impl Manager {
                     }
                 }
                 ADD => {
-                    create::run(self.ui.hwnd, Vec::new(), "7z", false);
+                    create::run(self.ui.hwnd, Vec::new(), "7z");
                 }
+                UPDATES => self.updates.open(self.ui.hwnd),
                 UP => self.navigate(None),
                 EXTRACT | TEST | CONVERT => {
                     let archive = self.view.borrow().archive.clone();
@@ -491,6 +497,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 m.poll();
                 return 0;
             }
+            WM_TIMER if wp == updates_ui::TIMER => {
+                if m.updates.poll(hwnd) {
+                    let label = if m.updates.has_update() {
+                        UPDATE_AVAILABLE_LABEL
+                    } else {
+                        UPDATES_LABEL
+                    };
+                    m.ui.set(UPDATES, label);
+                }
+                return 0;
+            }
             WM_CLOSE => {
                 m.close();
                 return 0;
@@ -501,7 +518,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_GETMINMAXINFO => {
                 let info = &mut *(lp as *mut MINMAXINFO);
-                info.ptMinTrackSize.x = m.ui.px(575);
+                let toolbar = ACTIONS
+                    .iter()
+                    .map(|(_, label)| (m.ui.measure(label, false).0 + 22).max(74) + GAP)
+                    .sum::<i32>();
+                let updates = m.ui.measure(UPDATE_AVAILABLE_LABEL, false).0 + 22;
+                info.ptMinTrackSize.x = m.ui.px((toolbar + updates + 2 * PAD + 24).max(575));
                 info.ptMinTrackSize.y = m.ui.px(340);
                 return 0;
             }
@@ -539,6 +561,7 @@ pub fn run(archive: Option<PathBuf>) -> bool {
         match Manager::new() {
             Ok(manager) => {
                 manager.ui.show(OPEN);
+                manager.updates.check_on_launch(manager.ui.hwnd);
                 if let Some(path) = archive {
                     manager.load(path);
                 }

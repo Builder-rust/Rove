@@ -20,6 +20,44 @@ fn password_error(error: RarError) -> anyhow::Error {
 }
 
 pub(super) fn open(archive: &Path, password: Option<&str>) -> Result<ArchiveReader> {
+    guard::ancestors(archive)?;
+    let _primary = open_archive(archive)?;
+    let parent = archive
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let stem = archive
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .context("Invalid RAR name")?
+        .to_ascii_lowercase();
+    let base = stem
+        .rsplit_once(".part")
+        .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(stem.as_str(), |(base, _)| base);
+    let mut companions = 0;
+    for item in fs::read_dir(parent)? {
+        let path = item?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        let Some(suffix) = lower.strip_prefix(base).and_then(|s| s.strip_prefix('.')) else {
+            continue;
+        };
+        let modern = suffix
+            .strip_prefix("part")
+            .and_then(|s| s.strip_suffix(".rar"))
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+        let legacy = matches!(suffix.as_bytes(), [b'r'..=b'z', b'0'..=b'9', b'0'..=b'9']);
+        if modern || legacy {
+            companions += 1;
+            ensure!(
+                companions <= volumes::MAX_PARTS && guard::check(&path)?.is_file(),
+                "Invalid RAR volume"
+            );
+        }
+    }
     let reader = ArchiveReader::open_with(archive, open_options(password))
         .map_err(password_error)
         .context("Could not open RAR archive")?;
@@ -48,6 +86,15 @@ pub(super) fn read(job: &mut Job, archive: &Path, budget: Budget) -> Result<()> 
     let mut method = None;
     for reference in reader.entries() {
         let entry = reference.metadata();
+        let attributes = entry.attributes();
+        ensure!(
+            entry.redirect().is_none()
+                && match entry.host_os() {
+                    1 => matches!(attributes & 0o170000, 0 | 0o100000 | 0o040000),
+                    _ => attributes & 0x400 == 0,
+                },
+            "RAR links and reparse points are disabled"
+        );
         let name = entry.name().to_owned();
         let size = entry.size();
         job.index.insert(&name)?;

@@ -40,6 +40,8 @@ enum Command {
     List { archive: PathBuf },
     /// Decode and check integrity without writing any files.
     Test { archive: PathBuf },
+    /// Show writable formats, encoder capabilities, and recognized read aliases.
+    Formats,
     /// Modify supported ZIP or RAR archive members and comments.
     Modify(Modify),
 }
@@ -65,21 +67,48 @@ struct Create {
     output: PathBuf,
     #[arg(required = true)]
     inputs: Vec<PathBuf>,
-    #[arg(long,default_value="smart",value_parser=["smart","balanced","eco","turbo","maximum","custom"])]
+    #[arg(long,default_value="smart",value_parser=["smart","fastest","fast","normal","maximum","ultra","balanced","eco","turbo","custom"])]
     mode: String,
 
     #[arg(long)]
     level: Option<u32>,
+    /// Dictionary MiB (power of two, budget permitting): 7z, RAR, XZ and LZMA.
+    #[arg(long)]
+    dictionary_mib: Option<u32>,
     #[arg(long, default_value = "auto")]
     method: String,
     #[arg(long)]
     solid: bool,
-    /// Encrypt 7z headers and filenames. Supply a password privately.
+    /// Encrypt 7z or RAR headers and filenames. Supply a password privately.
     #[arg(long)]
     encrypt_names: bool,
-    /// Maximum bytes per numbered volume (7z only). Open the .7z.001 file.
-    #[arg(long)]
+    /// Maximum bytes per volume (ZIP, RAR, 7z).
+    #[arg(long, conflicts_with = "volume_size")]
     volume_bytes: Option<std::num::NonZeroU64>,
+    /// Maximum volume size with a unit, e.g. "3.9 GB" or "1.5 TiB".
+    #[arg(long, value_parser = volume_size)]
+    volume_size: Option<std::num::NonZeroU64>,
+    /// Verify the staged archive before publishing it.
+    #[arg(long)]
+    verify: bool,
+    /// ZIP archive comment, up to 65,535 UTF-8 bytes.
+    #[arg(long)]
+    comment: Option<String>,
+}
+
+fn volume_size(input: &str) -> Result<std::num::NonZeroU64, String> {
+    let input = input.trim();
+    let unit_start = input
+        .find(|c: char| c.is_ascii_alphabetic())
+        .ok_or("Include a unit such as MB or GiB")?;
+    let (number, unit) = input.split_at(unit_start);
+    let &(_, multiplier) = archive_core::SIZE_UNITS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(unit))
+        .ok_or("Choose B, KB, MB, GB, TB, KiB, MiB, GiB or TiB")?;
+    archive_core::parse_size(number, ".", multiplier)
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| "Enter a size before the unit".into())
 }
 fn main() -> anyhow::Result<()> {
     let c = Cli::parse();
@@ -113,7 +142,31 @@ fn main() -> anyhow::Result<()> {
         opt.password = Some(rpassword::prompt_password("Archive password: ")?);
     }
     let mut volume_bytes = None;
+    let mut verify = false;
     let (action, inputs, output) = match c.command {
+        Command::Formats => {
+            for info in archive_core::WRITABLE {
+                let f = info.format;
+                println!(
+                    ".{:<9} {:<23} {:<9} max-level={:<2} volumes={} encryption={} names={} solid={} workers={} dictionary={} comment={}",
+                    info.suffix,
+                    info.category,
+                    info.method,
+                    info.max_level,
+                    f.volume_min().is_some(),
+                    f.encryption(),
+                    f.solid(),
+                    f.solid(),
+                    f.threads(),
+                    f.dictionary(),
+                    f.comment()
+                );
+            }
+            for (suffix, format) in archive_core::READ_ALIASES {
+                println!(".{suffix:<9} read-only ({format:?})");
+            }
+            return Ok(());
+        }
         Command::Modify(m) => {
             let renames = m
                 .rename
@@ -156,10 +209,13 @@ fn main() -> anyhow::Result<()> {
             opt.mode = a.mode;
 
             opt.level = a.level;
+            opt.dictionary_mib = a.dictionary_mib;
             opt.method = a.method;
             opt.solid = a.solid;
             opt.encrypt_names = a.encrypt_names;
-            volume_bytes = a.volume_bytes;
+            opt.comment = a.comment;
+            volume_bytes = a.volume_bytes.or(a.volume_size);
+            verify = a.verify;
             (Action::Create, a.inputs, Some(a.output))
         }
         Command::Extract {
@@ -187,7 +243,16 @@ fn main() -> anyhow::Result<()> {
             &opt,
             &cancel,
             bytes,
-            false,
+            verify,
+            notify,
+        )?
+    } else if action == Action::Create {
+        archive_core::create(
+            &inputs,
+            output.as_deref().unwrap(),
+            &opt,
+            &cancel,
+            verify,
             notify,
         )?
     } else {
