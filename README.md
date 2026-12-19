@@ -4,11 +4,15 @@
 
 Rove is a free, open-source archive manager for Windows x64. Use the desktop app for everyday archive work, or use the CLI to automate it. Both use the same compression and extraction engine. Archive operations run locally.
 
-[**Download for Windows x64**](https://github.com/Builder-rust/Rove/releases/download/v0.1.0-beta.1/RoveSetup.exe) · [Release notes and checksums](https://github.com/Builder-rust/Rove/releases/tag/v0.1.0-beta.1) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
+[**Download for Windows x64**](https://github.com/Builder-rust/Rove/releases/download/v0.1.0-beta.1/Install-Rove.bat) · [Release notes and checksums](https://github.com/Builder-rust/Rove/releases/tag/v0.1.0-beta.1) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT license](LICENSE)
 
 ## Install on Windows
 
-Choose **Download for Windows x64** above to get **RoveSetup.exe** and open it to start setup. It is the standalone installer; you do not need Rust or the repository's source ZIP. The same installer and its checksum are listed in the release assets.
+1. Choose **Download for Windows x64** above to get **Install-Rove.bat**.
+2. Run the batch file to download and verify **RoveSetup.exe**. It saves the file in your user profile's **Downloads** folder without overwriting an existing copy. It does not open the installer or install Rove.
+3. Review the verified file and decide whether to open **RoveSetup.exe** yourself. You do not need Rust or the repository's source ZIP.
+
+If the window closes before you can read the result, open a terminal in the folder containing the batch file and run `.\Install-Rove.bat` there.
 
 Rove v0.1.0-beta.1 is an **unsigned prerelease**. Windows may warn that the publisher is unverified. Keep Windows security protections enabled. Use only the official release page; if you require a verified publisher, wait for a publicly signed release. A matching checksum helps check file integrity but is not a publisher signature.
 
